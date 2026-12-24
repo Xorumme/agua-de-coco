@@ -125,7 +125,7 @@ fn resolution(c: &mut Canvas, t: &Theme, r: Rect, render: Option<([u32; 2], [u32
 }
 
 fn trio(c: &mut Canvas, t: &Theme, r: Rect, lows: Lows) {
-    let labels = ["1% low", "0.1% low", "Longest, last minute"];
+    let labels = ["1% low", "0.1% low", "Mais longo, ultimo minuto"];
     let figures = [low(lows.one_percent_ms), low(lows.tenth_percent_ms), format!("{:.1} ms", lows.longest_ms)];
     let widths = labels.map(|s| measure(s, LABEL));
     let gap = (r.width - widths.iter().sum::<f32>()) / 2.0;

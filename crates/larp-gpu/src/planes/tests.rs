@@ -168,15 +168,15 @@ fn color_filter_sdr_and_hdr10_pixels() -> windows::core::Result<()> {
             ];
             let overlay = pixel(source, Layer::Overlay, hdr)?;
             assert_eq!(pixel(source, Layer::Scene, hdr)?, source);
-            assert_eq!(pixel(source, Layer::Corrected(0.0), hdr)?, source);
+            assert_eq!(pixel(source, Layer::Corrected(0.0, 0), hdr)?, source);
             for grey_or_yellow in [[0.5, 0.5, 0.5, 1.0], [1.0, 1.0, 0.0, 1.0]] {
                 assert_eq!(
-                    pixel(grey_or_yellow, Layer::Corrected(1.0), hdr)?,
+                    pixel(grey_or_yellow, Layer::Corrected(1.0, 0), hdr)?,
                     grey_or_yellow
                 );
             }
             for strength in [0.25, 0.5, 0.75, 1.0] {
-                let got = pixel(source, Layer::Corrected(strength), hdr)?;
+                let got = pixel(source, Layer::Corrected(strength, 0), hdr)?;
                 let lift = 0.12 * f64::from(strength);
                 let loss = lift * if hdr { 0.0593 } else { 0.0722 };
                 for (channel, linear) in [0.9 - loss, 0.8 - loss, 0.4 + lift - loss]

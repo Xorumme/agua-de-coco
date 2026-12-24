@@ -513,7 +513,7 @@ fn a_frame_pacing_variable_wins_over_the_file_and_locks_the_row() {
     select(&mut s, Tab::Graphics, item);
     let v = s.menu.shown.as_ref().unwrap();
     let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
-    assert_eq!(row.control, Control::Fixed("Off".into()));
+    assert_eq!(row.control, Control::Fixed("Desligado".into()));
     assert_eq!(row.tag.as_ref().unwrap().text, "Environment");
     std::fs::remove_file(path).unwrap();
 }
@@ -1070,7 +1070,7 @@ fn dependent_rows_follow_the_preview_and_environment_pins_block_edits() {
     let v = view::build(&mut s);
     let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
     assert_eq!(row.tag, Some("Environment".into()));
-    assert_eq!(row.control, Control::Fixed("On".into()));
+    assert_eq!(row.control, Control::Fixed("Ligado".into()));
     assert!(!v.info.reset && v.info.about.contains("LARP_HDR"));
     for key in [CONFIRM, LEFT, RESET] {
         press(&mut s, key);
@@ -1658,7 +1658,7 @@ fn f10_never_shows_unloaded_dlss_frame_generation_as_active() {
 
     select(&mut s, Tab::Graphics, rate);
     let (value, tag, notice, applies, ready, _) = shown(&s);
-    assert_eq!((value.as_str(), tag, notice, applies.as_str(), ready.as_str()), ("Off", None, None, "Now", "FSR"));
+    assert_eq!((value.as_str(), tag, notice, applies.as_str(), ready.as_str()), ("Desligado", None, None, "Now", "FSR"));
 
     // Auto works at once, through the generator that is there.
     assert!(act(&mut s, Action::Step(1), now));
