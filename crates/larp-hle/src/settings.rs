@@ -408,6 +408,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         Target::TextureSharpness => larp_gpu::parse_texture_sharpness(&text).map(f64::from),
+        Target::FgHudSharp => Some(f64::from(u8::from(
+            matches!(text.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true" | "yes"),
+        ))),
+        Target::TextureBias => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(&text))
+            .map(|c| c.value),
         Target::RayReconstruction
         | Target::ScreenEffect(_)
         | Target::Hdr
@@ -536,6 +544,15 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         // Read once, with the first sampler and with the device.
         Target::TextureSharpness => larp_gpu::ask_texture_sharpness(value.unwrap_or(0.0) as u32),
+        Target::FgHudSharp => larp_gpu::dlssfg::ask_hud_sharp(value == Some(1.0)),
+        // 99 ("default") leaves Texture sharpness in charge.
+        Target::TextureBias => {
+            if let Some(v) = value
+                && v < 90.0
+            {
+                larp_gpu::ask_texture_bias(v as f32);
+            }
+        }
         Target::AnisotropicFiltering => larp_gpu::ask_aniso16(value != Some(0.0)),
         Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::RawReflections => larp_gpu::rrraw::ask(value == Some(1.0)),
@@ -639,6 +656,8 @@ fn ours_status(def: &Setting) -> String {
         | Target::FirstPersonFov
         | Target::FramePacing
         | Target::TextureSharpness
+        | Target::TextureBias
+        | Target::FgHudSharp
         | Target::AnisotropicFiltering
         | Target::FullReflections
         | Target::ScreenEffect(_)
@@ -747,6 +766,8 @@ pub fn prepare_options(path: &Path) {
             Target::ScreenEffect(_)
                 | Target::AnisotropicFiltering
                 | Target::TextureSharpness
+                | Target::TextureBias
+                | Target::FgHudSharp
                 | Target::Upscaler
                 | Target::RayReconstruction
                 | Target::RawReflections
@@ -1133,6 +1154,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::TextureSharpness
+            | Target::TextureBias
+            | Target::FgHudSharp
             | Target::AnisotropicFiltering
             | Target::FullReflections
             | Target::RawReflections
@@ -1196,6 +1219,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::TextureSharpness
+            | Target::TextureBias
+            | Target::FgHudSharp
             | Target::AnisotropicFiltering
             | Target::FullReflections
             | Target::RawReflections

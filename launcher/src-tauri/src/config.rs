@@ -745,7 +745,7 @@ fn resolution_supported(value: &str) -> bool {
 fn theme_preset_supported(value: &str) -> bool {
     matches!(
         value,
-        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "zinc" | "chalk"
+        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "praia" | "zinc" | "chalk"
     )
 }
 
