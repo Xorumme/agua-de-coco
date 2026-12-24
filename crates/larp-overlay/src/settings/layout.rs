@@ -10,7 +10,9 @@ pub(super) const PANEL: Rect = Rect::new(0.0, 0.0, SIZE.width, SIZE.height);
 pub(super) const LEAD: Rect = Rect::new(EDGE, 58.0, SIZE.width - EDGE * 2.0, 56.0);
 const FOOT_HEIGHT: f32 = 52.0;
 pub(super) const FOOT: Rect = Rect::new(0.0, SIZE.height - FOOT_HEIGHT, SIZE.width, FOOT_HEIGHT);
-const MARK: f32 = 28.0;
+/// The mark beside the tabs. 40.0 is 10% more than the 36.4 that read
+/// clearly: at 28 the coconut was a smudge at 1080p.
+const MARK: f32 = 40.0;
 pub(super) const LOGO: Rect = Rect::new(EDGE, (LEAD.y - MARK) / 2.0, MARK, MARK);
 const CLOSE_WIDTH: f32 = 102.0;
 const TAB_HEIGHT: f32 = 36.0;
@@ -21,7 +23,7 @@ pub(super) const TITLE: TextStyle = TextStyle::new(Face::Heading, 18.0);
 pub(super) const NOTE: TextStyle = TextStyle::new(Face::Regular, 14.0);
 pub(super) const VALUE: TextStyle = TextStyle::new(Face::SemiBold, 15.5);
 pub(super) const BODY: TextStyle = TextStyle::new(Face::Regular, 14.5);
-pub(super) const RESET: &str = "Reset to default";
+pub(super) const RESET: &str = "Voltar ao padrao";
 
 pub(super) fn tabs(view: &SettingsView) -> impl Iterator<Item = (usize, Rect)> + '_ {
     const GAP: f32 = 2.0;
@@ -178,9 +180,9 @@ pub(super) const PAD_GAP: f32 = 5.0;
 /// What a [`Control::Pad`] says instead of pictures.
 pub(super) fn pad_text(buttons: &[u8], listening: bool) -> &'static str {
     if listening {
-        "Press a button"
+        "Aperte um botao"
     } else if buttons.is_empty() {
-        "None"
+        "Nenhum"
     } else {
         ""
     }

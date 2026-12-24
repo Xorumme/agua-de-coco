@@ -77,6 +77,16 @@ debug = "line-tables-only"
 lto = "fat"
 codegen-units = 1
 
+# The iteration build: release code generation, but thin LTO and parallel code
+# units, so changing one crate costs a minute instead of the whole-program
+# link `release` does. For trying a change, not for shipping: it is a little
+# slower at run time than `release`.
+[profile.fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+debug = false
+
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p larp --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.

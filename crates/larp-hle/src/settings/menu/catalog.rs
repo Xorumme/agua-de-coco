@@ -28,13 +28,13 @@ impl Tab {
 
     pub(super) fn name(self) -> &'static str {
         match self {
-            Self::Graphics => "Graphics",
-            Self::Display => "Display",
-            Self::Controls => "Controls",
-            Self::KeyBindings => "Key bindings",
-            Self::Controller => "Controller",
+            Self::Graphics => "Imagem",
+            Self::Display => "Tela",
+            Self::Controls => "Controles",
+            Self::KeyBindings => "Teclas",
+            Self::Controller => "Controle",
             Self::DualSense => "DualSense",
-            Self::Advanced => "Advanced",
+            Self::Advanced => "Avancado",
         }
     }
 }
@@ -60,19 +60,19 @@ const fn group(title: &'static str, items: &'static [Item]) -> Group {
 
 /// What the DualSense tab says at its top while no PlayStation controller is
 /// connected.
-pub(super) const FOR_PLAYSTATION: &str = "For PlayStation controllers.";
+pub(super) const FOR_PLAYSTATION: &str = "Para controles PlayStation.";
 
 /// What only PlayStation controllers have. The text of what a PS4 controller
 /// can use too says so; the rest needs a DualSense.
 const PLAYSTATION: &[Group] = &[
-    group("Controller", &[
+    group("Controle", &[
         Item::Option("controller_connection"), Item::Option("controller_vibration_strength"),
         Item::Option("controller_haptics_boost"),
         Item::Option("controller_trigger_strength"), Item::Option("controller_trigger_aim"),
         Item::Option("controller_trigger_shoot"), Item::Option("controller_trigger_brake"),
         Item::Option("controller_trigger_gas"), Item::Option("controller_trigger_stiffness"),
     ]),
-    group("Sound and light", &[
+    group("Som e luz", &[
         Item::Option("controller_speaker"), Item::Option("controller_speaker_volume"),
         Item::Option("controller_mute_button"), Item::Option("controller_speaker_phone"),
         Item::Option("controller_cop_scanner"), Item::Option("controller_light_bar"),
@@ -125,7 +125,7 @@ pub(super) fn groups(tab: Tab) -> &'static [Group] {
 
 const OVERRIDES: Group = Group {
     title: "Engine overrides",
-    note: Some("Console settings that were never tested on PC. Some do nothing, and some can break the picture."),
+    note: Some("Ajustes de console que nunca foram testados no PC. Alguns nao fazem nada, e outros podem quebrar a imagem."),
     major: true,
     items: &[],
 };
@@ -137,18 +137,18 @@ const CONTROLS: &[Group] = &[
         Item::Control(Id::InvertY),
         Item::Control(Id::WheelWeaponSwitch),
     ]),
-    group("Keyboard", &[
+    group("Teclado", &[
         Item::Control(Id::SprintMode),
         Item::Control(Id::NativeActions),
         Item::Control(Id::AutoPadLayout),
         Item::Control(Id::PromptStyle),
     ]),
-    group("Driving", &[
+    group("Dirigindo", &[
         Item::Control(Id::KeyboardDriving),
         Item::Control(Id::VehicleAutoCenter),
         Item::Control(Id::GasRamp),
     ]),
-    group("Aircraft", &[Item::Control(Id::AircraftBumperYaw), Item::Control(Id::AircraftTenkeyless)]),
+    group("Aeronaves", &[Item::Control(Id::AircraftBumperYaw), Item::Control(Id::AircraftTenkeyless)]),
     CONTROLLER,
 ];
 
@@ -172,29 +172,29 @@ const fn bind(key: &str) -> Item {
 }
 
 const BINDINGS: &[Group] = &[
-    group("On foot", &[
+    group("A pe", &[
         bind("MoveUp"), bind("MoveDown"), bind("MoveLeft"), bind("MoveRight"),
         bind("A"), bind("X"), bind("LS"), bind("RS"), bind("Dive"), bind("Sprint"),
     ]),
-    group("Combat", &[
+    group("Combate", &[
         bind("RT"), bind("LT"), bind("B"), bind("LB"), bind("RB"),
         bind("QuickThrow"), bind("SwitchShoulder"), bind("Focus"),
     ]),
-    group("Vehicles", &[
+    group("Veiculos", &[
         bind("Y"), bind("Handbrake"), bind("Horn"), bind("Headlights"), bind("VehicleAim"),
     ]),
-    group("Aircraft", &[
+    group("Aeronaves", &[
         bind("AircraftYawLeft"), bind("AircraftYawRight"), bind("AircraftPitchForward"),
         bind("AircraftPitchBack"), bind("AircraftGear"), bind("AircraftRollLeft"),
         bind("AircraftRollRight"), bind("AircraftFire"),
     ]),
-    group("Phone and menus", &[
+    group("Telefone e menus", &[
         bind("DpadRight"), bind("DpadUp"), bind("View"), bind("Menu"), bind("DpadDown"), bind("DpadLeft"),
     ]),
-    group("Minigames", &[
+    group("Minijogos", &[
         bind("RightStickMouse"), bind("LookUp"), bind("LookDown"), bind("LookLeft"), bind("LookRight"),
     ]),
-    group("Defaults", &[Item::Control(Id::ResetDefaults)]),
+    group("Padroes", &[Item::Control(Id::ResetDefaults)]),
 ];
 
 /// What works with every controller. The sticks are in the Controls tab.
@@ -205,14 +205,14 @@ const BINDINGS: &[Group] = &[
 /// `change::bind_button`). Swimming is on foot: the game does not say when the
 /// player swims.
 const BUTTONS: &[Group] = &[
-    group("On foot", &[Item::Pad(0), Item::Pad(1), Item::Pad(2), Item::Pad(3), Item::Pad(4), Item::Pad(5), Item::Pad(6)]),
-    group("Combat", &[Item::Pad(7), Item::Pad(8), Item::Pad(9), Item::Pad(10), Item::Pad(11)]),
-    group("Driving", &[
+    group("A pe", &[Item::Pad(0), Item::Pad(1), Item::Pad(2), Item::Pad(3), Item::Pad(4), Item::Pad(5), Item::Pad(6)]),
+    group("Combate", &[Item::Pad(7), Item::Pad(8), Item::Pad(9), Item::Pad(10), Item::Pad(11)]),
+    group("Dirigindo", &[
         Item::Pad(12), Item::Pad(13), Item::Pad(14), Item::Pad(15), Item::Pad(16), Item::Pad(17), Item::Pad(18),
         Item::Pad(19), Item::Pad(20), Item::Pad(21),
     ]),
     Group {
-        title: "Flying",
+        title: "Voando",
         note: Some(FLYING),
         major: false,
         items: &[
@@ -221,7 +221,7 @@ const BUTTONS: &[Group] = &[
         ],
     },
     Group {
-        title: "Boats and swimming",
+        title: "Barcos e natacao",
         note: Some(SWIMMING),
         major: false,
         items: &[
@@ -229,12 +229,12 @@ const BUTTONS: &[Group] = &[
             Item::Pad(37),
         ],
     },
-    group("Phone and menus", &[Item::Pad(38), Item::Pad(39), Item::Pad(40), Item::Pad(41)]),
+    group("Telefone e menus", &[Item::Pad(38), Item::Pad(39), Item::Pad(40), Item::Pad(41)]),
     group("DualSense Edge", &[
         Item::Option("controller_edge_left_paddle"), Item::Option("controller_edge_right_paddle"),
         Item::Option("controller_edge_left_fn"), Item::Option("controller_edge_right_fn"),
     ]),
-    group("Defaults", &[Item::Pad(RESET_BUTTONS)]),
+    group("Padroes", &[Item::Pad(RESET_BUTTONS)]),
 ];
 
 /// Under Flying.
@@ -250,7 +250,7 @@ pub(super) fn pad_words(at: u8) -> Words {
     match PAD_ACTIONS.get(usize::from(at)) {
         Some(a) => a.words,
         None => Words {
-            label: "Reset controller buttons",
+            label: "Restaurar botoes do controle",
             about: "Puts every action back on its own button, on foot and in every vehicle.",
         },
     }
@@ -316,7 +316,7 @@ pub(super) const PAD_ACTIONS: &[PadAction] = &[
     pad!("Brake", Some(Set::Drive), 6, "Brake in a car or on a bike."),
     pad!("Handbrake", Some(Set::Drive), 0, "The handbrake."),
     pad!("Horn", Some(Set::Drive), 8, "The horn."),
-    pad!("Fire from vehicle", Some(Set::Drive), 5, "Fire from a car or a bike."),
+    pad!("Atirar do veiculo", Some(Set::Drive), 5, "Fire from a car or a bike."),
     pad!("Weapon wheel", Some(Set::Drive), 4, "Hold it for the weapon wheel while driving."),
     pad!("Look behind", Some(Set::Drive), 9, "Look behind while driving."),
     pad!("Radio", Some(Set::Drive), 12, "The radio."),
@@ -334,7 +334,7 @@ pub(super) const PAD_ACTIONS: &[PadAction] = &[
     pad!("Brake", Some(Set::Boat), 6, "Brake a boat."),
     pad!("Boat jump", Some(Set::Boat), 2, "Jump with a boat."),
     pad!("Horn", Some(Set::Boat), 8, "The boat's horn."),
-    pad!("Fire from boat", Some(Set::Boat), 5, "Fire from a boat."),
+    pad!("Atirar do barco", Some(Set::Boat), 5, "Fire from a boat."),
     pad!("Look behind", Some(Set::Boat), 9, "Look behind in a boat."),
     pad!("Exit boat", Some(Set::Boat), 3, "Get out of the boat."),
     pad!("Swim faster", Some(Set::Foot), 0, "Swim faster. The same button as Sprint / Confirm on foot."),
@@ -396,7 +396,7 @@ macro_rules! options {
 }
 
 options! {
-    IMAGE("Image quality") {
+    IMAGE("Qualidade da imagem") {
         "upscaler" => row("Upscaling",
             "Rebuilds a sharp image from fewer pixels. TAAU is the game's own upscaler. DLSS needs an RTX GPU."),
         "upscaler_mode" => row("Upscaling mode",
@@ -414,7 +414,7 @@ options! {
             "Sharper, fuller reflections, especially on water. Costs some FPS. If they fail, most of that stays until a restart. Needs DLSS with Ray Reconstruction, and both stay on while raw reflections run.")
             .when(|v| v("upscaler") == 1.0 && v("ray_reconstruction") > 0.0),
     }
-    SMOOTHNESS("Smoothness and response") {
+    SMOOTHNESS("Suavidade e resposta") {
         "frame_generation" => row("Frame generation",
             "Adds frames for smoother motion. Needs DLSS, FSR or XeSS upscaling. It adds input delay, so turn it on \
              when the game already runs at 40 FPS or more."),
@@ -431,12 +431,12 @@ options! {
             "Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay."),
     }
     DETAIL("Detail") {
-        "texture_detail" => row("Texture quality",
+        "texture_detail" => row("Qualidade das texturas",
             "Lower this first if you run out of VRAM. Each step down halves the resolution of streamed textures.")
             .reverse(),
-        "texture_sharpness" => row("Texture sharpness",
-            "Sharp keeps fine texture detail when upscaling. Choose Soft if metal grating or fabric shimmers. Applies \
-             after a restart.")
+        "texture_sharpness" => row("Nitidez das texturas",
+            "Nitida mantem o detalhe fino ao ampliar. Escolha Suave se grades metalicas ou tecido piscam. \
+             Vale depois de reiniciar.")
             .reverse(),
         "anisotropic_filtering" => row("16x anisotropic filtering",
             "Keeps roads, floors and walls sharp when seen at a low angle. Off uses the game's own, lower levels. Applies \
@@ -456,7 +456,7 @@ options! {
         "color_filter" => row("Colour filter",
             "Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.").slider(),
         "vignette" => row("Vignette", "Darkens the corners of the screen."),
-        "aim_vignette" => row("Aim and speed vignette", "Darkens the corners while you aim or drive fast."),
+        "aim_vignette" => row("Vinheta de mira e velocidade", "Darkens the corners while you aim or drive fast."),
         "dark_edges" => row("Dark screen edges",
             "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on."),
         "heat_haze" => row("Heat haze", "Shimmer above hot roads and engines."),
@@ -513,6 +513,13 @@ options! {
             .slider().when(|v| v("hdr") > 0.0),
         "hdr_paper_white" => row("HUD brightness", "Brightness of the HUD, the menus and these overlays.")
             .slider().when(|v| v("hdr") > 0.0),
+        "hdr_tonemap" => row("Curva de tons do HDR",
+            "Enrola os altos claros no que o painel mostra. Sem curva, tudo acima do painel vira branco chapado. \
+             ACES mantem contraste e cor; Reinhard nunca corta.")
+            .when(|v| v("hdr") > 0.0),
+        "hdr_tonemap_peak" => row("Teto da curva de tons",
+            "O ponto mais claro que a curva deixa a imagem alcancar. Ponha o pico do seu painel.")
+            .slider().when(|v| v("hdr") > 0.0 && v("hdr_tonemap") > 0.0),
     }
     CAMERA("Camera") {
         "first_person" => row("First-person view",
@@ -523,25 +530,25 @@ options! {
             .slider().when(|v| v("first_person") > 0.0),
     }
     OVERLAYS("Overlays") {
-        "menu_key" => row("Settings menu key", "Open or close settings. Reset to restore F10."),
+        "menu_key" => row("Tecla do menu de ajustes", "Open or close settings. Reset to restore F10."),
         "first_person_key" => row("First-person key", "Choose Off to free F7 for another action."),
-        "perf_overlay" => row("Performance overlay",
+        "perf_overlay" => row("Painel de desempenho",
             "Show a compact frame rate display or detailed performance statistics."),
-        "panel_scale" => row("Performance overlay size",
+        "panel_scale" => row("Tamanho do painel de desempenho",
             "Size of the performance overlay. Large sizes shrink to fit your screen.").slider(),
-        "panel_key" => row("Performance overlay key",
+        "panel_key" => row("Tecla do painel de desempenho",
             "Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut."),
-        "panel_position" => row("Performance overlay position",
+        "panel_position" => row("Posicao do painel de desempenho",
             "Choose which corner of the screen shows the performance overlay."),
-        "menu_scale" => row("Settings menu size",
+        "menu_scale" => row("Tamanho do menu de ajustes",
             "Resize the settings menu and its text. The menu stays centered.").slider(),
         "overlay_opacity" => row("Overlay opacity",
             "Lower values show more of the game behind the performance overlay, settings and notices. Text stays solid.").slider(),
-        "perf_alerts" => row("Performance alerts",
+        "perf_alerts" => row("Avisos de desempenho",
             "Auto warns you when VRAM, memory or shader compilation lowers your FPS. \
              Always shows what is holding your FPS back at the top of the screen."),
     }
-    CONTROLLER("Controller") {
+    CONTROLLER("Controle") {
         "left_stick_sensitivity" => row("Left stick sensitivity",
             "Below 100% also reduces movement speed and steering at full tilt.").slider(),
         "left_stick_curve" => row("Left stick response", "Quadratic gives finer control near the center of the stick."),
@@ -565,7 +572,7 @@ options! {
         "sync_interval" => row("Sync interval",
             "How many display refreshes each frame lasts. Only sets the frame rate when the game's limit is zero."),
     }
-    SHADOWS("Shadows and ray tracing") {
+    SHADOWS("Sombras e ray tracing") {
         "directional_shadow_quality" => row("Sun shadows", "Quality of the sun's shadows."),
         "local_shadow_quality" => row("Local light shadows", "Quality of shadows cast by nearby lights."),
         "rt_directional_shadows" => row("Ray-traced sun shadows", "Quality of ray-traced shadows cast by the sun."),
@@ -586,9 +593,9 @@ options! {
         "shadow_particle_shadows" => row("Particle shadows", "Lets particles cast shadows."),
         "shadow_soft_shadows" => row("Soft shadows", "Quality of the soft edges of shadows."),
     }
-    LIGHTING("Lighting and fog") {
+    LIGHTING("Iluminacao e nevoa") {
         "global_illumination_quality" => row("Global illumination", "Quality of light that bounces off surfaces."),
-        "volumetrics_quality" => row("Fog and light shafts", "Quality of effects such as fog and shafts of light."),
+        "volumetrics_quality" => row("Nevoa e feixes de luz", "Quality of effects such as fog and shafts of light."),
         "lighting_quality" => row("Lighting", "Quality of the lighting in the scene."),
         "volumetrics_lighting_quality" => row("Fog lighting",
             "Quality of the lighting in fog and other effects in the air."),
@@ -596,14 +603,14 @@ options! {
             "Removes the resolution limit when tracing light through fog and similar effects."),
         "alpha_transmission" => row("Light through thin surfaces",
             "Quality of light passing through leaves, cloth and other thin surfaces."),
-        "subsurface_scatter_quality" => row("Light under the skin",
+        "subsurface_scatter_quality" => row("Luz sob a pele",
             "Quality of light scattered just below surfaces such as skin."),
         "lens_flares_screen_res_div_exponent" => row("Lens flare resolution",
             "Resolution of lens flares as a fraction of the screen size.").reverse(),
         "timecycle_quality" => row("Time of day",
             "Quality of lighting and other effects that change with the time of day."),
     }
-    WATER("Water and reflections") {
+    WATER("Agua e reflexos") {
         "water_quality" => row("Water", "Quality of the water in the scene."),
         "reflection_quality" => row("Reflections", "Quality of reflections."),
         "mirror_quality" => row("Mirrors", "Quality of reflections in mirrors."),
@@ -616,10 +623,10 @@ options! {
         "water_surface_wave_sim_quality" => row("Surface waves", "Quality of waves on the surface of the water."),
         "water_tessellation_quality" => row("Water surface detail",
             "How finely the game divides the water surface into shapes."),
-        "ssro_sample_count" => row("Reflection and shading samples",
+        "ssro_sample_count" => row("Amostras de reflexo e sombreamento",
             "How many samples the game takes from the screen for reflections and shading where light is blocked."),
     }
-    TEXTURES("Textures and distance") {
+    TEXTURES("Texturas e distancia") {
         "grass_lod" => row("Grass distance", "How far away grass keeps its detail.").slider(),
         "lod_scale" => row("Object distance", "How far away objects keep their detail.").slider(),
         "tex_lod_scale_global" => row("Texture distance", "How far away textures keep their detail.").slider(),
@@ -647,7 +654,7 @@ options! {
             "How far away textures keep their detail on the third level of far models.").slider(),
         "tex_lod_scale_slod4" => row("Far model textures, level 4",
             "How far away textures keep their detail on the fourth level of far models.").slider(),
-        "texture_quality" => row("Engine texture quality",
+        "texture_quality" => row("Qualidade de textura do motor",
             "No part of the game is known to read this texture quality setting."),
         "texture_streaming_quality" => row("Texture streaming",
             "Quality of texture loading as you move through the world."),
@@ -721,26 +728,31 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
             label[..1].make_ascii_uppercase();
             return label.into();
         }
-        ("panel_position", "top-left") => "Top left",
-        ("panel_position", "top-right") => "Top right",
-        ("panel_position", "bottom-left") => "Bottom left",
-        ("panel_position", "bottom-right") => "Bottom right",
+        ("panel_position", "top-left") => "Canto superior esquerdo",
+        ("panel_position", "top-right") => "Canto superior direito",
+        ("panel_position", "bottom-left") => "Canto inferior esquerdo",
+        ("panel_position", "bottom-right") => "Canto inferior direito",
         ("upscaler", "off") => "TAAU",
         ("upscaler_sharpening", "1") => "1.0",
-        ("texture_detail", "1 level down") => "Half",
-        ("texture_detail", "2 levels down") => "Quarter",
+        ("texture_detail", "1 level down") => "Metade",
+        ("texture_detail", "2 levels down") => "Um quarto",
         ("decoration_resolution_shift" | "lens_flares_screen_res_div_exponent", shift) => match shift {
-            "0" => "Full",
-            "1" => "Half",
-            "2" => "Quarter",
+            "0" => "Cheio",
+            "1" => "Metade",
+            "2" => "Um quarto",
             "3" => "1/8",
             "4" => "1/16",
             _ => shift,
         },
-        ("controller_speaker", "on") => "Controller only",
-        ("controller_speaker", "both") => "Controller and main output",
+        ("controller_speaker", "on") => "So no controle",
+        ("controller_speaker", "both") => "Controle e saida principal",
         ("resolution", _) => return text.replace('x', "×").into(),
-        ("hdr_peak_brightness" | "hdr_paper_white", _) => return format!("{text} nits").into(),
+        ("hdr_peak_brightness" | "hdr_paper_white" | "hdr_tonemap_peak", _) => {
+            return format!("{text} nits").into();
+        }
+        ("hdr_tonemap", "off") => "Desligada",
+        ("hdr_tonemap", "aces") => "ACES",
+        ("hdr_tonemap", "reinhard") => "Reinhard",
         ("first_person_fov" | "frame_warp_reach", _) => return format!("{text}°").into(),
         (_, "dlss") => "DLSS",
         (_, "fsr") => "FSR",
@@ -748,31 +760,34 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "rcas") => "RCAS",
         (_, "cas") => "CAS",
         (_, "nis") => "NIS",
-        (_, "off") => "Off",
-        (_, "on") => "On",
-        (_, "boost") => "Boost",
-        (_, "simple") => "Simple",
-        (_, "full") => "Full",
-        ("texture_sharpness", "sharp") => "Sharp",
-        ("texture_sharpness", "soft") => "Soft",
-        (_, "native") => "Native",
-        (_, "ultra quality") => "Ultra quality",
-        (_, "quality") => "Quality",
-        (_, "balanced") => "Balanced",
-        (_, "performance") => "Performance",
-        (_, "ultra performance") => "Ultra performance",
-        (_, "borderless") => "Borderless",
-        (_, "windowed") => "Windowed",
+        (_, "off") => "Desligado",
+        (_, "on") => "Ligado",
+        (_, "boost") => "Reforco",
+        (_, "simple") => "Simples",
+        (_, "full") => "Completo",
+        ("texture_sharpness", "sharp") => "Nitida",
+        ("texture_sharpness", "soft") => "Suave",
+        ("texture_bias", "default") => "Do jogo",
+        ("texture_bias", "nyquist") => "Nyquist",
+        ("texture_bias", "crisp") => "Crisp",
+        (_, "native") => "Nativo",
+        (_, "ultra quality") => "Qualidade ultra",
+        (_, "quality") => "Qualidade",
+        (_, "balanced") => "Equilibrado",
+        (_, "performance") => "Desempenho",
+        (_, "ultra performance") => "Desempenho ultra",
+        (_, "borderless") => "Sem borda",
+        (_, "windowed") => "Em janela",
         ("neural_rendering_style", "natural") => "Natural",
-        ("neural_rendering_style", "standard") => "Standard",
-        ("neural_rendering_style", "cinematic") => "Cinematic",
+        ("neural_rendering_style", "standard") => "Padrao",
+        ("neural_rendering_style", "cinematic") => "Cinematografico",
         (_, "linear") => "Linear",
-        (_, "quadratic") => "Quadratic",
-        (_, "auto") => "Auto",
-        (_, "always") => "Always",
-        (_, "low") => "Low",
-        (_, "medium") => "Medium",
-        (_, "high") => "High",
+        (_, "quadratic") => "Quadratica",
+        (_, "auto") => "Automatico",
+        (_, "always") => "Sempre",
+        (_, "low") => "Baixo",
+        (_, "medium") => "Medio",
+        (_, "high") => "Alto",
         (_, "ultra") => "Ultra",
         (key, _) if key.starts_with("controller_") => return capital(text).into(),
         _ => text,
@@ -894,7 +909,7 @@ mod tests {
         for def in pads {
             assert!(items.contains(&Item::Option(def.key)), "{}", def.key);
         }
-        assert_eq!(groups(Tab::DualSense).iter().map(|g| g.title).collect::<Vec<_>>(), ["Controller", "Sound and light", "Touchpad"]);
+        assert_eq!(groups(Tab::DualSense).iter().map(|g| g.title).collect::<Vec<_>>(), ["Controle", "Som e luz", "Touchpad"]);
     }
 
     /// What a PS4 controller has too says so, and nothing else does: read from
@@ -942,12 +957,12 @@ mod tests {
         let fly = Some(Set::Fly);
         assert_eq!(moved, [(fly, "Yaw left", 4), (fly, "Yaw right", 5), (fly, "Fire", 0)]);
         assert_eq!(groups(Tab::Controller).iter().map(|g| g.title).collect::<Vec<_>>(),
-            ["On foot", "Combat", "Driving", "Flying", "Boats and swimming", "Phone and menus", "DualSense Edge", "Defaults"]);
-        assert_eq!(choice("controller_speaker", "on"), "Controller only");
-        assert_eq!(choice("controller_speaker", "both"), "Controller and main output");
-        assert_eq!(choice("controller_speaker", "off"), "Off");
+            ["A pe", "Combate", "Dirigindo", "Voando", "Barcos e natacao", "Telefone e menus", "DualSense Edge", "Padroes"]);
+        assert_eq!(choice("controller_speaker", "on"), "So no controle");
+        assert_eq!(choice("controller_speaker", "both"), "Controle e saida principal");
+        assert_eq!(choice("controller_speaker", "off"), "Desligado");
         assert_eq!(choice("controller_edge_left_fn", "d-pad up"), "D-pad up");
-        assert_eq!(choice("controller_edge_left_fn", "off"), "Off");
+        assert_eq!(choice("controller_edge_left_fn", "off"), "Desligado");
     }
 
     #[test]
@@ -979,23 +994,23 @@ mod tests {
             let def = definitions().find(|s| s.key == key).unwrap();
             order(def).into_iter().map(|i| choice(key, def.choices[i].text)).collect::<Vec<_>>()
         };
-        assert_eq!(steps("texture_detail"), ["Quarter", "Half", "Full"]);
-        assert_eq!(steps("texture_sharpness"), ["Off", "Soft", "Sharp"]);
+        assert_eq!(steps("texture_detail"), ["Um quarto", "Metade", "Cheio"]);
+        assert_eq!(steps("texture_sharpness"), ["Desligado", "Suave", "Nitida"]);
         assert_eq!(steps("upscaler_mode"), [
-            "Ultra performance", "Performance", "Balanced", "Quality", "Ultra quality", "Native",
+            "Desempenho ultra", "Desempenho", "Balanced", "Qualidade", "Qualidade ultra", "Native",
         ]);
         assert_eq!(steps("neural_rendering_scale"), ["25%", "50%", "75%", "100%"]);
         assert_eq!(steps("neural_rendering_passes"), ["1x", "2x", "3x"]);
         assert_eq!(steps("neural_rendering_style"), ["Natural", "Standard", "Cinematic"]);
         assert_eq!(steps("neural_rendering_strength"), ["20%", "40%", "60%", "80%", "100%"]);
-        assert_eq!(steps("neural_rendering_skin_detail"), ["Auto", "0%", "25%", "50%", "75%", "100%"]);
-        assert_eq!(steps("neural_rendering_auto_mask"), ["Off", "On"]);
+        assert_eq!(steps("neural_rendering_skin_detail"), ["Automatico", "0%", "25%", "50%", "75%", "100%"]);
+        assert_eq!(steps("neural_rendering_auto_mask"), ["Desligado", "Ligado"]);
         assert_eq!(steps("panel_key"), [
             "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F11", "F12", "Insert",
             "Home", "End", "Page Up", "Page Down", "Pause", "Scroll Lock", "Print Screen", "Off",
         ]);
-        assert_eq!(steps("perf_alerts"), ["Off", "Auto", "Always"]);
-        assert_eq!(steps("display_mode"), ["Windowed", "Borderless"]);
+        assert_eq!(steps("perf_alerts"), ["Desligado", "Automatico", "Sempre"]);
+        assert_eq!(steps("display_mode"), ["Em janela", "Sem borda"]);
         let scales = steps("scaling_mode");
         assert_eq!(scales[0], "1/2");
         assert_eq!(scales.last().unwrap(), "1/1");
@@ -1017,6 +1032,7 @@ mod tests {
             ("hdr_brightness", "hdr", true),
             ("hdr_black_level", "hdr", true),
             ("hdr_paper_white", "hdr", true),
+            ("hdr_tonemap", "hdr", true),
             ("first_person_fov", "first_person", true),
             ("motion_blur_limit", "motion_blur", true),
             ("motion_blur_scale", "motion_blur", true),

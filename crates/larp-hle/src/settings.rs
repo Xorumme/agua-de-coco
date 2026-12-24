@@ -307,6 +307,15 @@ fn parse_panel_scale_env(text: &str, min: u32, max: u32) -> Option<f64> {
     parse_scale_env(text, f64::from(min) / 100.0, f64::from(max) / 100.0)
 }
 
+fn parse_tonemap_env(text: &str) -> Option<f64> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "off" | "0" => Some(0.0),
+        "aces" | "1" => Some(1.0),
+        "reinhard" | "2" => Some(2.0),
+        _ => None,
+    }
+}
+
 fn parse_color_filter_env(text: &str) -> Option<f64> {
     let text = text.trim();
     let percent = text
@@ -480,6 +489,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => parse_panel_scale_env(&text, 75, 200),
         },
         Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(&text).map(f64::from),
+        Target::Tonemap => parse_tonemap_env(&text),
+        Target::TonemapPeak => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(80.0, 10_000.0)),
         Target::ColorFilter => parse_color_filter_env(&text),
     };
     match value {
@@ -574,6 +590,12 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::HdrPaperWhite => larp_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
+        Target::Tonemap => larp_gpu::tonemap::ask(value.map_or(0, |v| v as u8)),
+        Target::TonemapPeak => {
+            if let Some(v) = value {
+                larp_gpu::tonemap::ask_peak(v as f32);
+            }
+        }
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::ColorFilter => larp_gpu::color_filter::ask(value),
@@ -633,6 +655,7 @@ fn ours_status(def: &Setting) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr | Target::HdrPaperWhite => larp_gpu::hdr::status(),
+        Target::Tonemap | Target::TonemapPeak => larp_gpu::tonemap::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
@@ -1165,6 +1188,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DisplayMode
             | Target::Hdr
             | Target::HdrPaperWhite
+            | Target::Tonemap
+            | Target::TonemapPeak
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
@@ -1230,6 +1255,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DisplayMode
             | Target::Hdr
             | Target::HdrPaperWhite
+            | Target::Tonemap
+            | Target::TonemapPeak
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity

@@ -1028,10 +1028,35 @@ fn translation_settings_for(settings: &larp_shader::emit::EffectiveSettings) -> 
     larp_shader::emit::settings_hash(settings)
 }
 
+/// The hash a pipeline cache is keyed by: the fingerprint of the translator and
+/// the shaders, never the executable.
+///
+/// A pipeline blob is only as good as the translator that emitted it and the
+/// host's description of a state, and both come from `larp_shader`, `larp-gpu`
+/// and `shaders/`. A build that changes neither reuses what it compiled before,
+/// however many menu labels changed.
+///
+/// `LARP_CACHE_TAG=<text>` overrides it, for a case the fingerprint cannot see.
 fn exe_hash() -> io::Result<[u8; 32]> {
-    let file = File::open(std::env::current_exe()?)?;
+    // The executable's own bytes say nothing about a pipeline, and they change
+    // on every build: a menu label or a log line is enough, which used to make
+    // every build recompile every shader. What decides a pipeline is the
+    // translator and the shaders, and `build.rs` stamps a fingerprint of those
+    // (`LARP_SHADER_FINGERPRINT`).
+    //
+    // `LARP_CACHE_TAG=<text>` overrides it, for a case the stamp cannot see.
+    let key: &[u8] = match std::env::var_os("LARP_CACHE_TAG").filter(|t| !t.is_empty()) {
+        Some(tag) => {
+            let mut hash = blake3::Hasher::new();
+            hash.update(b"larp-cache-tag");
+            hash.update(tag.as_encoded_bytes());
+            return Ok(*hash.finalize().as_bytes());
+        }
+        None => env!("LARP_SHADER_FINGERPRINT").as_bytes(),
+    };
     let mut hash = blake3::Hasher::new();
-    hash.update_reader(file)?;
+    hash.update(b"larp-shader-fingerprint");
+    hash.update(key);
     Ok(*hash.finalize().as_bytes())
 }
 
