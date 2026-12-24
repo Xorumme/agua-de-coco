@@ -264,12 +264,25 @@ fn info(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     }
 }
 
+/// `0.1.0-rc.1` reads `0.1-rc.1`: the patch number means nothing to a player
+/// and it made the footer say `0.9.2` for the Vodka line this one replaces.
+fn short_version(version: &str) -> String {
+    let (base, rest) = version.split_once('-').unwrap_or((version, ""));
+    let mut parts = base.split('.');
+    let major = parts.next().unwrap_or("");
+    let minor = parts.next().unwrap_or("");
+    if rest.is_empty() {
+        return format!("{major}.{minor}");
+    }
+    format!("{major}.{minor}-{rest}")
+}
+
 fn footer(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     c.surface(FOOT, 0.0, t.panel);
     c.fill(rule(FOOT.x, FOOT.y, FOOT.right()), t.line);
     let style = TextStyle::new(Face::SemiBold, 14.0);
     let y = FOOT.center().y;
-    let version = fit(&format!("VODKA {}", view.version), style, 240.0);
+    let version = fit(&format!("AGUA DE COCO {}", short_version(&view.version)), style, 240.0);
     let left = EDGE + text(c, EDGE, y, &version, style, t.muted) + 22.0;
     let mut x = FOOT.right() - EDGE;
     for hint in view.hints.iter().rev() {

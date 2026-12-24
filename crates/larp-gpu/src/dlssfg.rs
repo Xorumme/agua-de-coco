@@ -75,6 +75,41 @@
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
+
+
+/// Whether the generated pictures keep the title's interface in them
+/// (`LARP_FG_HUDLESS=0`): the HUD is then drawn once, sharp, but the
+/// generator moves it too and it smears while the camera moves. Unset or `1`
+/// keeps the upstream behaviour: the HUD is kept out of what the generator
+/// sees and composited over the generated pictures.
+/// What `fg_hud_sharp` asked for, if it did.
+static ASKED_HUD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ASKED_HUD_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn ask_hud_sharp(on: bool) {
+    ASKED_HUD.store(on, std::sync::atomic::Ordering::Relaxed);
+    ASKED_HUD_SET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn hudless_asked_with_ui() -> bool {
+    if ASKED_HUD_SET.load(std::sync::atomic::Ordering::Relaxed) {
+        return ASKED_HUD.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    static WITH_UI: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WITH_UI.get_or_init(|| {
+        let asked = std::env::var("LARP_FG_HUDLESS").ok();
+        let with_ui = asked
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no" | "ui"));
+        if with_ui {
+            tracing::info!(
+                "Frame generation: the title's interface stays in the generated pictures (LARP_FG_HUDLESS=0); it is drawn once but the generator moves it too"
+            );
+        }
+        with_ui
+    })
+}
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -2655,11 +2690,18 @@ fn streamline_frame(
     // before its interface planes and our panel go over it (a copy where it
     // has the window's size, drawn stretched where not). With it DLSS-G
     // leaves the interface and the panel out of what it moves.
+    // The interface's own compositing is the ghosting's cause: with no
+    // interface plane in HDR the title's HUD is folded into this picture, so
+    // leaving it in means the frame generator moves the HUD too (smeared
+    // while driving). Taking it out keeps the generated pictures clean, at
+    // the cost of the HUD being a frame behind, which is the upstream
+    // behaviour. `LARP_FG_HUDLESS=0` picks the first, `1` the second.
     let hudless: Option<ID3D12Resource> = if size == window {
         p.pictures_for(size, format, 0, &[]).map(|pictures| pictures.kept.clone())
     } else {
         sl_stretched(p, window, format)
     };
+    let hudless = if hudless_asked_with_ui() { None } else { hudless };
     let stretch = size != window;
     let has_ui_plane = !over.is_empty();
     let mut tagged = false;

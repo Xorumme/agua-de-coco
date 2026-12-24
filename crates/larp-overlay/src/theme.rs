@@ -197,6 +197,26 @@ impl Theme {
         danger: Rgb::hex(0xff4f79),
     };
 
+    /// Agua de Coco's own palette: turquoise sea, wet sand and a coral sunset.
+    /// Named for the beaches of Vice City, the game's setting.
+    const PRAIA: Self = Self {
+        bg: Rgb::hex(0x05161a),
+        panel: Rgb::hex(0x0a2229),
+        surface: Rgb::hex(0x0f2f38),
+        hover: Rgb::hex(0x164049),
+        line: Rgb::hex(0x1d4f5c),
+        line_strong: Rgb::hex(0x2f7d8c),
+        fg: Rgb::hex(0xf2fbfc),
+        muted: Rgb::hex(0xa8ccd4),
+        subtle: Rgb::hex(0x6f97a1),
+        accent: Rgb::hex(0x1fd6c4),
+        on_accent: Rgb::hex(0x04191b),
+        ok: Rgb::hex(0x4ade80),
+        warn: Rgb::hex(0xffc861),
+        on_warn: Rgb::hex(0x1a1200),
+        danger: Rgb::hex(0xff6b6b),
+    };
+
     const ZINC: Self = Self {
         bg: Rgb::hex(0x18181b),
         panel: Rgb::hex(0x1f1f23),
@@ -287,6 +307,7 @@ impl Theme {
                     "vice" => Self::VICE,
                     "ocean" => Self::OCEAN,
                     "leonida" => Self::LEONIDA,
+                    "praia" => Self::PRAIA,
                     "zinc" => Self::ZINC,
                     "chalk" => Self::CHALK,
                     "ink" => Self::INK,
@@ -322,8 +343,8 @@ impl Theme {
 mod tests {
     use super::*;
 
-    const PRESETS: [&str; 9] = [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink",
+    const PRESETS: [&str; 10] = [
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "praia", "zinc", "chalk", "ink",
     ];
 
     #[test]
@@ -389,6 +410,7 @@ mod tests {
             ("vice", 0xff4d8d),
             ("ocean", 0x18e0d0),
             ("leonida", 0xff9442),
+            ("praia", 0x1fd6c4),
             ("preset = INK ; Accent = #12aBcD ; fg=#abc123", 0x12abcd),
             ("accent=123456", 0x123456),
             ("vice;accent=#00aacc;ember", 0xf97316),

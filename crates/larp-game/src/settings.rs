@@ -38,6 +38,12 @@ pub enum Target {
     /// The most Frame Warp turns a frame, in degrees
     /// (`larp_gpu::framewarp::set_reach`).
     FrameWarpReach,
+    /// Granular texture bias offset in mip levels, negative sharper
+    /// (`larp_gpu::sampler::ask_texture_bias`). 99 keeps `texture_sharpness`.
+    TextureBias,
+    /// Keeps the title's interface in the generated pictures
+    /// (`larp_gpu::dlssfg`): 1 on, 0 the upstream HUD-less path.
+    FgHudSharp,
     /// Adaptive pacing of the title's blocking flips
     /// (`larp_gpu::frame::set_frame_pacing`): 0 off, 1 on (default).
     FramePacing,
@@ -188,6 +194,8 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::TextureSharpness => Some("sharp"),
+            Target::TextureBias => Some("default"),
+            Target::FgHudSharp => Some("off"),
             Target::AnisotropicFiltering => Some("on"),
             Target::FullReflections => Some("off"),
             Target::RawReflections => Some("off"),
@@ -252,6 +260,8 @@ impl Target {
             | Target::FrameWarp
             | Target::FrameWarpReach
             | Target::FramePacing
+            | Target::TextureBias
+            | Target::FgHudSharp
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
@@ -270,6 +280,7 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::TextureSharpness
+            | Target::TextureBias
             | Target::AnisotropicFiltering
             | Target::FullReflections
             | Target::RawReflections
@@ -1307,6 +1318,36 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("sharp", 0.0), c("soft", 1.0), c("off", 2.0)],
         when: When::Start("the title's samplers are made with it once, at start"),
         env: Some("LARP_SECONDARY_MIP_BIAS"),
+    },
+    Setting {
+        key: "fg_hud_sharp",
+        page: Page::Picture,
+        label: "Sharp HUD with frame generation",
+        about: "On keeps the title's interface in the pictures the generator makes, so the HUD is drawn once and stays sharp; the generator then moves it too, and it smears while the camera moves. Off (default) is the upstream behaviour: the HUD is kept out of what the generator sees and composited over the generated pictures, one frame behind.",
+        target: Target::FgHudSharp,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_FG_HUDLESS"),
+    },
+    Setting {
+        key: "texture_bias",
+        page: Page::Picture,
+        label: "Texture bias (granular)",
+        about: "Sharpness of streamed textures, in steps, against the level the title asks for: nyquist is the level the output size calls for (fabrics and grating shimmer less), crisp goes one level below it (favours far detail), and 0 to 2 add blur in half levels. Takes the place of Texture sharpness when set.",
+        target: Target::TextureBias,
+        choices: &[
+            c("default", 99.0),
+            c("nyquist", -1.0),
+            c("crisp", -2.0),
+            c("-0.5", -0.5),
+            c("0", 0.0),
+            c("0.5", 0.5),
+            c("1", 1.0),
+            c("1.5", 1.5),
+            c("2", 2.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_TEXTURE_BIAS"),
     },
     Setting {
         key: "anisotropic_filtering",

@@ -104,10 +104,37 @@ enum UpscalerBias {
     Soft = 1,
     /// Word 12 ignored, as in the 0.9.0 pre-releases and before 0.7.7.
     Off = 2,
+    /// Word 12 shifted by a factor the player picks (i.e. `nyquist`: the level
+    /// the output size calls for; `crisp`: one more, favouring far detail).
+    /// The counterpart of VIctory Suspect's `texture_bias`, so that sharpness
+    /// and fabric shimmer stop being the same switch.
+    Scaled = 3,
 }
 
 /// The mode unless another is asked for.
 const DEFAULT_UPSCALER_BIAS: UpscalerBias = UpscalerBias::Sharp;
+
+/// The offset [`UpscalerBias::Scaled`] adds to the title's word 12, in levels,
+/// as 1/1000ths so it can live in an atomic. `-1000` is `nyquist` (one level
+/// softer than the title asks: the level the output size calls for) and
+/// `-2000` is `crisp` (one level below that, favouring far detail).
+static SCALED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The offset the player picked, in mip levels.
+fn scaled_offset() -> f32 {
+    SCALED.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
+}
+
+/// Sets the offset for [`UpscalerBias::Scaled`], in mip levels (negative is
+/// sharper). Given by `larp_hle::settings` when it loads.
+pub fn ask_texture_bias(offset: f32) -> bool {
+    if !offset.is_finite() || !(-3.0..=2.0).contains(&offset) {
+        return false;
+    }
+    SCALED.store((offset * 1000.0).round() as i32, std::sync::atomic::Ordering::Relaxed);
+    ASKED.store(UpscalerBias::Scaled as u8, std::sync::atomic::Ordering::Relaxed);
+    true
+}
 
 /// The mode [`ask_texture_sharpness`] was given last.
 static ASKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(DEFAULT_UPSCALER_BIAS as u8);
@@ -144,6 +171,7 @@ impl UpscalerBias {
             0 => Self::Sharp,
             1 => Self::Soft,
             2 => Self::Off,
+            3 => Self::Scaled,
             _ => DEFAULT_UPSCALER_BIAS,
         }
     }
@@ -153,6 +181,7 @@ impl UpscalerBias {
             Self::Sharp => "sharp",
             Self::Soft => "soft",
             Self::Off => "off",
+            Self::Scaled => "scaled",
         }
     }
 
@@ -166,7 +195,10 @@ impl UpscalerBias {
             // Before the clamp, so that Ultra Performance (-2.585) gives
             // log2(1/3) and not -1.
             Self::Soft if given < 0.0 => (given + 1.0).min(0.0),
-            Self::Sharp | Self::Soft => given,
+            // The player's own offset, added to the title's value exactly like
+            // `manual_mip_bias`: negative is sharper, positive is blurrier.
+            Self::Scaled if given < 0.0 => given + scaled_offset(),
+            Self::Sharp | Self::Soft | Self::Scaled => given,
         };
         taken.clamp(-2.0, 31.0 / 16.0)
     }
