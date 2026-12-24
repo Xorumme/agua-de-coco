@@ -24,14 +24,14 @@ e o histórico de mudanças da base em [`docs/VODKA-CHANGELOG.md`](docs/VODKA-CH
 
 O objetivo desse projeto é dar continuidade Vodka com foco especificamente em RTX 5080, todos os testes são feitos na mesma máquina:
 
-Processador: AMD Ryzen 7 7800X3D
-Placa de vídeo: NVIDIA GeForce RTX 5080 GameRock
-Placa-mãe: ASUS TUF Gaming X670E-PLUS
-Memória RAM: 32 GB (2×16 GB) XPG DDR5 7200 MHz
-SSD Kingston NVMe 1 TB
-Fonte: Gigabyte UD1000GM – 1000 W
-WC: MSI MAG Coreliquid 360mm
-Monitor: Alienware AW3225QF (4K, OLED, 240 Hz, 32")
+- Processador: AMD Ryzen 7 7800X3D
+- Placa de vídeo: NVIDIA GeForce RTX 5080 GameRock
+- Placa-mãe: ASUS TUF Gaming X670E-PLUS
+- Memória RAM: 32 GB (2×16 GB) XPG DDR5 7200 MHz
+- SSD Kingston NVMe 1 TB
+- Fonte: Gigabyte UD1000GM – 1000 W
+- WC: MSI MAG Coreliquid 360mm
+-Monitor: Alienware AW3225QF (4K, OLED, 240 Hz, 32")
 
 ## Licença
 
