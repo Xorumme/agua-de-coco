@@ -31,7 +31,7 @@ O objetivo desse projeto é dar continuidade Vodka com foco especificamente em R
 - SSD Kingston NVMe 1 TB
 - Fonte: Gigabyte UD1000GM – 1000 W
 - WC: MSI MAG Coreliquid 360mm
--Monitor: Alienware AW3225QF (4K, OLED, 240 Hz, 32")
+- Monitor: Alienware AW3225QF (4K, OLED, 240 Hz, 32")
 
 ## Licença
 
