@@ -1,4 +1,4 @@
-# Agua de Coco
+# 🥥🍹Agua de Coco🍹🥥
 
 Camada de compatibilidade para Windows x64 que roda o título a partir de uma cópia
 que você fornece. Partimos do **Vodka 0.9.2** e seguimos com identidade e ajustes
