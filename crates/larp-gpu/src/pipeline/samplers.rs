@@ -83,12 +83,50 @@ fn listed(aniso16: bool) -> Vec<Words> {
     TITLE.iter().chain(more).copied().collect()
 }
 
+/// `LARP_STATIC_SAMPLER_BIAS=<levels>`: the title's own static anisotropic
+/// samplers take this level bias, as the samplers it binds do
+/// (`crate::mip_bias`). Unset: as the title has them.
+///
+/// This is the hole `crate::mip_bias` names and cannot fill: it only sees the
+/// samplers the title creates at run time, and a static sampler lives in the
+/// root signature, made once. Terrain and some objects sample through those,
+/// so before this they kept the title's bias whatever `texture_sharpness` or
+/// `LARP_MIP_BIAS` said. Adapted from recompdev/tequila (be7f5168, GPL-3.0).
+fn static_bias() -> Option<f32> {
+    static BIAS: OnceLock<Option<f32>> = OnceLock::new();
+    *BIAS.get_or_init(|| {
+        let asked = std::env::var("LARP_STATIC_SAMPLER_BIAS").ok()?;
+        let bias = asked.trim().parse::<f32>().ok().filter(|b| b.is_finite())?;
+        // The D3D12 range, as `crate::mip_bias` clamps it.
+        let bias = bias.clamp(-16.0, 16.0);
+        tracing::info!(
+            bias,
+            "static samplers: the anisotropic ones take a level bias (LARP_STATIC_SAMPLER_BIAS)"
+        );
+        Some(bias)
+    })
+}
+
+/// A static sampler the title left at a plain anisotropic filter and no bias:
+/// the kind the bias above may move, because the title asked for nothing there.
+fn plain_anisotropic(s: &StaticSampler) -> bool {
+    s.filter == 0x55 && s.mip_lod_bias == 0.0
+}
+
 /// The static samplers of a shader with the anisotropy asked for
 /// (`crate::sampler::ratio`): what [`places`] and the root signature take. One
 /// of a single tap stays: a point sampler and a linear one look the same here
 /// (`StaticSampler::from_words`), and a point sampler must not get more.
 pub(crate) fn asked(samplers: &[StaticSampler]) -> Vec<StaticSampler> {
-    raised(samplers, crate::sampler::aniso16())
+    let mut raised = raised(samplers, crate::sampler::aniso16());
+    if let Some(bias) = static_bias() {
+        for s in &mut raised {
+            if plain_anisotropic(s) {
+                s.mip_lod_bias = bias;
+            }
+        }
+    }
+    raised
 }
 
 fn raised(samplers: &[StaticSampler], aniso16: bool) -> Vec<StaticSampler> {
@@ -414,6 +452,26 @@ mod tests {
             assert_eq!(compares(w), w[6] != 1, "{w:x?}");
         }
         assert_eq!(TITLE.iter().filter(|w| compares(w)).count(), 2);
+    }
+
+    #[test]
+    fn a_plain_anisotropic_sampler_is_the_only_kind_the_bias_may_move() {
+        let anisotropic = StaticSampler {
+            filter: 0x55,
+            address: [1; 3],
+            mip_lod_bias: 0.0,
+            max_anisotropy: 4,
+            comparison: 1,
+            border: 0,
+            min_lod: 0.0,
+            max_lod: 12.0,
+        };
+        assert!(plain_anisotropic(&anisotropic), "a plain anisotropic one");
+        assert!(!plain_anisotropic(&StaticSampler { filter: 0x15, ..anisotropic }), "a linear one");
+        assert!(
+            !plain_anisotropic(&StaticSampler { mip_lod_bias: -1.5, ..anisotropic }),
+            "the title already put a bias there: it is its own"
+        );
     }
 
     #[test]
