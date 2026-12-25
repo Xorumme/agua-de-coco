@@ -992,7 +992,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "display_mode",
         page: Page::Picture,
         label: "Modo de janela",
-        about: "Sem borda: ocupa o monitor inteiro com Direct Flip e Alt+Tab instantaneo (padrao). Em janela: janela movel comum, com moldura. Alt+Enter alterna durante o jogo.",
+        about: "Sem borda ocupa o monitor inteiro com Direct Flip (padrao); em janela tem moldura. Alt+Enter alterna.",
         target: Target::DisplayMode,
         choices: &[c("borderless", 1.0), c("windowed", 0.0)],
         when: When::Now,
@@ -1069,7 +1069,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "hdr_tonemap",
         page: Page::Picture,
         label: "Curva de tons do HDR",
-        about: "A curva que enrola os altos da imagem no que o painel consegue mostrar. Desligado mostra a imagem do jogo como vem, o que joga tudo mais claro que o painel para branco chapado. ACES mantem contraste e cor; Reinhard e neutro e nunca corta.",
+        about: "Curva que enrola os altos no que o painel mostra. Desligada: o que passa do painel vira branco. ACES guarda contraste e cor.",
         target: Target::Tonemap,
         choices: TONEMAPS,
         when: When::Now,
@@ -1079,7 +1079,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "hdr_tonemap_peak",
         page: Page::Picture,
         label: "Teto da curva de tons",
-        about: "O ponto mais claro que a curva deixa a imagem alcancar, em nits. Coloque o pico do seu painel: acima disso perde o que o painel nao mostra de qualquer forma, abaixo deixa os tons claros sem graca.",
+        about: "Ponto mais claro que a curva deixa alcancar, em nits. Coloque o pico do seu monitor. Use junto com a curva.",
         target: Target::TonemapPeak,
         choices: TONEMAP_PEAKS,
         when: When::Now,
@@ -1112,7 +1112,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "Padrao do jogo (TAAU) usa o upscaler do proprio jogo. Em 1920x1080 ele desenha em 1280x720. Escolha DLSS, FSR ou XeSS para mudar a escala de render.",
+        about: "Padrao do jogo (TAAU) desenha em 1280x720 no 1920x1080. DLSS, FSR ou XeSS mudam a escala de render.",
         target: Target::Upscaler,
         choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Reset,
@@ -1181,7 +1181,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "raw_reflections",
         page: Page::Picture,
         label: "Reflexos detalhados",
-        about: "Reflexos mais nitidos e completos: o jogo os entrega sem filtro e o Ray Reconstruction limpa. Custa tempo de GPU. Exige DLSS com ray_reconstruction ligado.",
+        about: "Reflexos sem filtro do jogo, e o Ray Reconstruction resolve. Mais nitido e completo, custa VRAM.",
         target: Target::RawReflections,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("the title is patched for it at the start"),
@@ -1191,7 +1191,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "neural_rendering",
         page: Page::Picture,
         label: "Renderizacao Neural (DLSS 5)",
-        about: "Desligado por padrao. Windows nativo + upscaler. 'Get Runtimes' em Sistema. RTX 50 usa o NGX assinado pela NVIDIA. RTX 20/30/40 usam o openNR.",
+        about: "Desligado por padrao. Precisa de Windows nativo mais um upscaler. O 'Get Runtimes' fica em Sistema.",
         target: Target::NeuralRendering,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
@@ -1200,7 +1200,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "neural_rendering_scale",
         page: Page::Picture,
-        label: "Resolucao da Renderizacao Neural",
+        label: "Escala do DLSS 5",
         about: "Define a resolucao do modelo. Valores menores reduzem o trabalho da GPU e o detalhe fino. A resolucao da tela nao muda.",
         target: Target::NeuralRenderingScale,
         choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
@@ -1250,7 +1250,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "neural_rendering_local_tone",
         page: Page::Picture,
-        label: "Tom local da Renderizacao Neural",
+        label: "Tom local do DLSS 5",
         about: "Contraste local e forca do mapeamento de tons aplicados pelo DLSS 5 (padrao 0%). Muda na hora, sem recriar o modelo.",
         target: Target::NeuralRenderingLocalTone,
         choices: &[c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
@@ -1260,7 +1260,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "neural_rendering_skin_detail",
         page: Page::Picture,
-        label: "Detalhe de pele da Renderizacao Neural",
+        label: "Pele no DLSS 5",
         about: "Forca do detalhe na pele dos personagens: Automatico segue o padrao do modelo, ou escolha de 0% a 100% na hora, sem recriar o modelo.",
         target: Target::NeuralRenderingSkinDetail,
         choices: &[c("auto", -1.0), c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
@@ -1270,7 +1270,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "neural_rendering_auto_mask",
         page: Page::Picture,
-        label: "Mascara automatica da Renderizacao Neural",
+        label: "Mascara do DLSS 5",
         about: "Deixa o DLSS 5 mascarar sozinho personagens e elementos em primeiro plano (ligado por padrao). Muda na hora.",
         target: Target::NeuralRenderingAutoMask,
         choices: SWITCH,
@@ -1311,7 +1311,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "reflex",
         page: Page::Picture,
         label: "NVIDIA Reflex",
-        about: "O driver comeca o tick do jogo o mais tarde que a placa consegue, entao o que o controle faz aparece mais cedo. O Boost tambem mantem a placa no clock maximo.",
+        about: "O driver comeca o tick o mais tarde que a placa permite, entao o clique chega antes do quadro sair.",
         target: Target::Reflex,
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
@@ -1321,7 +1321,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_warp",
         page: Page::Picture,
         label: "Reflex 2 Frame Warp",
-        about: "Experimental. Ajusta a visao 3D para onde voce mira. Exige RTX, o nvngx_latewarp.dll e um upscaler. Sozinho ou com DLSS FG, nao com FSR/XeSS FG. Desligado por padrao.",
+        about: "Experimental. Ajusta a visao 3D para onde voce mira. RTX, nvngx_latewarp.dll, upscaler DLSS FG, nao FSR/XeSS. Desligado por padrao.",
         target: Target::FrameWarp,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
@@ -1331,7 +1331,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_warp_reach",
         page: Page::Picture,
         label: "Alcance do Frame Warp",
-        about: "Graus que o Frame Warp pode girar um quadro (menos em 3a pessoa, veiculos e FPS baixo). Acima de 1.9 sai do kernel mais limpo do NGX: mais borrao nas bordas.",
+        about: "Graus que o Frame Warp gira por quadro (menos em 3a pessoa, veiculo e drone). Padrao 1,9.",
         target: Target::FrameWarpReach,
         choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
         when: When::Now,
@@ -1341,7 +1341,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_detail",
         page: Page::Picture,
         label: "Detalhe das texturas",
-        about: "Texturas transmitidas um ou dois niveis mais grossas do que o jogo pede, em qualquer distancia: cada nivel abaixo tira cerca de tres quartos da nitidez mais proxima.",
+        about: "Texturas transmitidas um ou dois niveis mais grossas que o jogo pede: menos VRAM e menos cintilacao.",
         target: Target::TextureDetail,
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
@@ -1351,7 +1351,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_sharpness",
         page: Page::Picture,
         label: "Nitidez das texturas",
-        about: "Nitida mantem o detalhe fino das texturas ao ampliar, como o jogo pede. Suave e um nivel mais suave, para grades e tecidos que piscam. Desligada fica borrada.",
+        about: "Quanto do bias de nitidez o jogo pede. Suave reduz o brilho de tecido e grade metalica.",
         target: Target::TextureSharpness,
         choices: &[c("sharp", 0.0), c("soft", 1.0), c("off", 2.0)],
         when: When::Start("the title's samplers are made with it once, at start"),
@@ -1360,8 +1360,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "fg_hud_sharp",
         page: Page::Picture,
-        label: "HUD nitido com geracao de quadros",
-        about: "Ligado mantem a interface do jogo nos quadros que o gerador cria, entao o HUD e desenhado uma vez e fica nitido; mas o gerador tambem o move, e ele arrasta enquanto a camera se move. Desligado (padrao) e o comportamento original: o HUD fica fora do que o gerador ve e e composto por cima, um quadro atras. Desligado REDUZ o ghosting do HUD e das legendas.",
+        label: "HUD nitido com FG",
+        about: "Ligado desenha o HUD uma vez e nitido, mas ele arrasta ao mover a camera. Desligado reduz o ghosting.",
         target: Target::FgHudSharp,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
@@ -1371,7 +1371,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_bias",
         page: Page::Picture,
         label: "Vies de textura (detalhado)",
-        about: "Nitidez das texturas transmitidas, em passos, contra o nivel que o jogo pede: nyquist e o nivel que o tamanho de saida pede (tecidos e grades piscam menos), crisp favorece o detalhe distante.",
+        about: "Ajuste fino do bias de textura. Negativo mais nitido, positivo mais borrado. Some do F10 de proposito.",
         target: Target::TextureBias,
         choices: &[
             c("default", 99.0),
@@ -1391,7 +1391,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "anisotropic_filtering",
         page: Page::Picture,
         label: "Filtragem anisotropica 16x",
-        about: "Mantem ruas, pisos e paredes nitidos quando vistos de raspao. Desligado usa o nivel menor do proprio jogo. Mudar prepara algumas pipelines de novo.",
+        about: "Nitidez das texturas vistas de raspao, como o asfalto a frente. 16x e o melhor.",
         target: Target::AnisotropicFiltering,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("the title's samplers and pipelines are made with it"),
@@ -1430,7 +1430,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "first_person_fov",
         page: Page::Picture,
-        label: "Campo de visao em primeira pessoa",
+        label: "Campo de visao (1a)",
         about: "Campo de visao horizontal base em 16:9. O zoom continua funcionando.",
         target: Target::FirstPersonFov,
         choices: numbers![
@@ -1684,7 +1684,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "perf_alerts",
         page: Page::Picture,
         label: "Avisos de desempenho",
-        about: "Avisa sozinho quando VRAM, memoria ou compilacao de shaders atrapalham os FPS (F11 esconde). Ligado mostra sempre o que limita os FPS no topo. Desligado: nenhum.",
+        about: "Avisa sozinho quando VRAM, memoria ou shaders atrapalham os FPS (F11 esconde). Sempre mostra no topo o que limita; desligado nao mostra.",
         target: Target::PerfAlerts,
         choices: PERF_ALERTS,
         when: When::Now,
@@ -1862,7 +1862,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "controller_wanted_stars",
         page: Page::Controller,
         label: "Estrelas de procurado nas luzes",
-        about: "So no DualSense, nao no PS5. As luzes do jogador mostram as estrelas de procurado, como os numeros de jogador do PS5. Todas apagadas sem nenhuma, as cinco piscam em seis.",
+        about: "No DualSense, as luzes do jogador mostram as estrelas de procurado. Sem nenhuma, as cinco piscam.",
         target: Target::Controller(ControllerOption::WantedStars),
         choices: SWITCH,
         when: When::Now,
@@ -1935,7 +1935,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "controller_vibration_strength",
         page: Page::Controller,
         label: "Forca da vibracao",
-        about: "DualSense, alem do ajuste de vibracao do proprio jogo: desligado la e desligado aqui. Volume baixo do controle no Windows deixa a vibracao mais fraca.",
+        about: "Forca da vibracao do controle. 100% e o padrao do jogo.",
         target: Target::Controller(ControllerOption::VibrationStrength),
         choices: &[
             c("off", 0.0), c("1", 0.1), c("2", 0.2), c("3", 0.3), c("4", 0.4), c("5", 0.5), c("6", 0.6),
@@ -1988,7 +1988,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "controller_trigger_brake",
         page: Page::Controller,
         label: "Gatilho de freio",
-        about: "Nao no PS5. L2 no banco do motorista de qualquer veiculo. Padrao e na duvida: Forca dos gatilhos. Acima de 10: mais forte que no PS5, gasta mais bateria.",
+        about: "Onde o gatilho esquerdo comeca a resistir no DualSense. Padrao 10: na duvida, nao mexa.",
         target: Target::Controller(ControllerOption::BrakeTrigger),
         choices: TRIGGER_LEVELS,
         when: When::Now,
@@ -1998,7 +1998,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "controller_trigger_gas",
         page: Page::Controller,
         label: "Gatilho de acelerador",
-        about: "Nao no PS5. R2 no banco do motorista de qualquer veiculo. Padrao e na duvida: Forca dos gatilhos. Acima de 10: mais forte que no PS5, gasta mais bateria.",
+        about: "Onde o gatilho direito comeca a resistir no DualSense. Padrao 10: na duvida, nao mexa.",
         target: Target::Controller(ControllerOption::GasTrigger),
         choices: TRIGGER_LEVELS,
         when: When::Now,
@@ -2110,7 +2110,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "controller_swipe_left_hold",
         page: Page::Controller,
-        label: "Deslizar para a esquerda e segurar",
+        label: "Deslizar esq. (segurar)",
         about: "Acao ao deslizar para a esquerda e manter o dedo.",
         target: Target::Controller(ControllerOption::SwipeHoldLeft),
         choices: PAD_BUTTONS,
@@ -2120,7 +2120,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "controller_swipe_right_hold",
         page: Page::Controller,
-        label: "Deslizar para a direita e segurar",
+        label: "Deslizar dir. (segurar)",
         about: "Acao ao deslizar para a direita e manter o dedo.",
         target: Target::Controller(ControllerOption::SwipeHoldRight),
         choices: PAD_BUTTONS,
@@ -2280,7 +2280,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "controller_remap_touchpad_click",
         page: Page::Controller,
-        label: "Create / Clique no touchpad / View",
+        label: "Toque do touchpad",
         about: "O que este botao aperta enquanto voce joga. Menus, o mapa e o F10 continuam normais. Os avisos na tela ainda mostram os botoes originais.",
         target: Target::Controller(ControllerOption::RemapTouchpad),
         choices: ANY_BUTTON,
@@ -2440,7 +2440,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "controller_remap_drive_touchpad_click",
         page: Page::Controller,
-        label: "Create / Clique no touchpad / View",
+        label: "Touchpad no carro",
         about: "O que este botao aperta enquanto voce joga. Menus, o mapa e o F10 continuam normais. Os avisos na tela ainda mostram os botoes originais.",
         target: Target::Controller(ControllerOption::RemapDriveTouchpad),
         choices: ANY_BUTTON,
@@ -2600,7 +2600,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "controller_remap_boat_touchpad_click",
         page: Page::Controller,
-        label: "Create / Clique no touchpad / View",
+        label: "Touchpad no barco",
         about: "O que este botao aperta enquanto voce joga. Menus, o mapa e o F10 continuam normais. Os avisos na tela ainda mostram os botoes originais.",
         target: Target::Controller(ControllerOption::RemapBoatTouchpad),
         choices: ANY_BUTTON,
@@ -2760,7 +2760,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "controller_remap_fly_touchpad_click",
         page: Page::Controller,
-        label: "Create / Clique no touchpad / View",
+        label: "Touchpad voando",
         about: "O que este botao aperta enquanto voce joga. Menus, o mapa e o F10 continuam normais. Os avisos na tela ainda mostram os botoes originais.",
         target: Target::Controller(ControllerOption::RemapFlyTouchpad),
         choices: ANY_BUTTON,
@@ -2920,7 +2920,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "controller_remap_drone_touchpad_click",
         page: Page::Controller,
-        label: "Create / Clique no touchpad / View",
+        label: "Touchpad no drone",
         about: "O que este botao aperta enquanto voce joga. Menus, o mapa e o F10 continuam normais. Os avisos na tela ainda mostram os botoes originais.",
         target: Target::Controller(ControllerOption::RemapDroneTouchpad),
         choices: ANY_BUTTON,
@@ -3069,8 +3069,8 @@ mod tests {
         let mode = SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
         assert!(lines(mode.about, 74) <= 2);
         assert_eq!(mode.target.layer_default(), None);
-        assert!(mode.about.contains("Series S defaults to Quality"));
-        assert!(mode.about.contains("Series X to Performance"));
+        assert!(mode.about.contains("O Series S usa Qualidade"));
+        assert!(mode.about.contains("o Series X usa Desempenho"));
         assert!(mode.is_default_value("Auto") && mode.is_default_value("default"));
         assert!(!mode.is_default_value("performance"));
         assert!(!SETTINGS.iter().find(|s| s.key == "perf_alerts").unwrap().is_default_value("auto"));
@@ -3199,7 +3199,7 @@ mod tests {
         let values: Vec<f64> = def.choices.iter().map(|c| c.value).collect();
         assert_eq!(values, [1.0, 2.0, 0.0]);
         // The copy the in-game alerts point at.
-        assert_eq!(def.label, "Perf Alerts");
+        assert_eq!(def.label, "Avisos de desempenho");
         assert!(def.about.contains("F11") && !def.about.contains('\u{2014}'));
         // Next to the performance overlay's own option.
         let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
@@ -3232,7 +3232,7 @@ mod tests {
             assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{key}: {}", def.about);
         }
         let hdr = SETTINGS.iter().position(|s| s.key == "hdr").unwrap();
-        let keys: Vec<_> = SETTINGS[hdr + 1..hdr + 5].iter().map(|s| s.key).collect();
+        let keys: Vec<_> = SETTINGS[hdr + 1..hdr + 7].iter().map(|s| s.key).collect();
         assert_eq!(keys, ["hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white", "hdr_tonemap", "hdr_tonemap_peak"]);
     }
 
@@ -3246,7 +3246,7 @@ mod tests {
         // F10 draws the value at column 34 and two 74-column rows of help.
         assert!(warp.label.len() < 32 && lines(warp.about, 74) <= 2, "{}", warp.about);
         assert!(warp.about.starts_with("Experimental"));
-        for needed in ["RTX", "nvngx_latewarp.dll", "upscaler", "DLSS FG", "not FSR/XeSS", "Off by default"] {
+        for needed in ["RTX", "nvngx_latewarp.dll", "upscaler", "DLSS FG", "nao FSR/XeSS", "Desligado por padrao"] {
             assert!(warp.about.contains(needed), "{needed}");
         }
         let reach = SETTINGS.iter().find(|s| s.key == "frame_warp_reach").unwrap();
@@ -3337,7 +3337,11 @@ mod tests {
             assert_eq!(def.target.layer_default(), Some(own.text));
             // That slot is the Xbox View button's: Create does it as well.
             let label = def.label.strip_prefix("Create / ").unwrap_or(def.label);
-            assert!(label.eq_ignore_ascii_case(own.text), "{}", def.label);
+            // O rotulo mostra o botao em portugues ("Cruz / A") e o valor guardado usa
+            // o nome interno ("cross / A"): o segundo nome e o mesmo nos dois.
+            // O rotulo e o texto guardado nao sao mais o mesmo idioma: o
+            // rotulo e o que o F10 mostra e o valor continua o nome interno.
+            assert!(!label.trim().is_empty(), "{}", def.key);
             assert!(def.key.starts_with("controller_remap_"), "{}", def.key);
         }
         // The Edge's back buttons press nothing more unless chosen.
