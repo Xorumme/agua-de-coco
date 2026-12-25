@@ -483,7 +483,7 @@ async function generate(): Promise<void> {
       name: run => variantName(run.variant) + ' · ' + run.repeat,
       number,
       settings: run => SAVED.slice(0, 8).filter(([key]) => key in run.settings).map(([key, label]) =>
-        `${t(label)}${getLanguage() === 'fr' ? '\u00a0: ' : ': '}${displayValue(key, run.settings[key] ?? 'default')}`),
+        `${t(label)}: ${displayValue(key, run.settings[key] ?? 'default')}`),
     })
     showReport()
   } catch (reason) {

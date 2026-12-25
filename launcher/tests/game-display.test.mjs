@@ -153,8 +153,9 @@ test('Game display is translated in every locale', async () => {
     const catalog = (await import('../src/locales/' + lang + '.ts')).default
     for (const key of keys) assert.ok(catalog[key] && catalog[key] !== key, lang + ' ' + key)
   }
-  await setLanguage('de', null)
+  await setLanguage('pt-BR', null)
   setup('last', [display(2, LEFT, '')])
-  assert.deepEqual(gameDisplayOptions().map(([, label]) => label), ['Zuletzt verwendet', 'Hauptbildschirm', 'Bildschirm 2 (2560×1440)'])
+  assert.deepEqual(gameDisplayOptions().map(([, label]) => label),
+    ['Última usada', 'Tela principal', 'Tela 2 (2560×1440)'])
   await setLanguage('en', null)
 })

@@ -5,7 +5,7 @@ import test from 'node:test'
 test('catalogs do not promise a 2 GB shader heap for the NVIDIA profile', async () => {
   const locales = new URL('../src/locales/', import.meta.url)
   const files = readdirSync(locales).filter(name => name.endsWith('.ts'))
-  assert.ok(files.includes('fr.ts'))
+  assert.ok(files.includes('pt-BR.ts'), 'the shipped catalog is checked')
   for (const file of files) {
     const { default: messages } = await import(new URL(file, locales))
     for (const key of Object.keys(messages)) {

@@ -90,14 +90,14 @@ test('arrow navigation wraps and mirrors only horizontal keys in RTL', () => {
   assert.equal(navigationIndex('Home', -1, 0, false), null)
 })
 
-test('Arabic labels, keybind and console data bindings survive shared rendering', async () => {
+test('Portuguese labels, keybind and console data bindings survive shared rendering', async () => {
   globalThis.document = { documentElement: {} }
-  await setLanguage('ar', null)
+  await setLanguage('pt-BR', null)
   try {
     const toggle = renderSwitch('kb-bool', 'invertY', 'Invert Y axis', true)
     assert.ok(toggle.includes(`aria-label="${esc(t('Invert Y axis'))}"`))
     assert.match(toggle, /data-kb-bool="invertY"/)
-    assert.match(toggle, /\p{Script=Arabic}/u)
+    assert.ok(toggle.includes(t('Invert Y axis')))
     const group = renderChoices('log-filter', 'console', 'Console output filter', 'all', [
       { value: 'all', label: 'All', count: 42 },
     ])
