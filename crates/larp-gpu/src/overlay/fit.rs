@@ -219,7 +219,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(settings((3440, 1440), 100).unwrap().scale, 1.6);
+        assert_eq!(settings((3440, 1440), 100).unwrap().scale, shrunk(1.6));
     }
 
     #[test]
