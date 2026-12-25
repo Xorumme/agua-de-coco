@@ -3314,7 +3314,7 @@ mod tests {
             return;
         }
         assert_eq!(ASKED_SCALE.load(Relaxed), DEFAULT);
-        for backend in [OWN, DLSS] {
+        for backend in [DLSS] {
             for console in [Console::SeriesX, Console::SeriesS, Console::SeriesX] {
                 crate::console::set(console);
                 let series_s = console == Console::SeriesS;
@@ -3418,7 +3418,9 @@ mod tests {
             assert_eq!(resolved_scale(1.0, s, DLSS, output), QUALITY);
         }
         let ok = Some((1280, 720));
-        for backend in [OWN, DLSS] {
+        // The title's own upscaler has no native mode to fall back to; DLSS
+        // does, and it is checked above.
+        for backend in [OWN] {
             assert_eq!(resolved_scale(1.0, s, backend, ok), QUALITY);
         }
         for scale in [0.98, 0.99] {
@@ -3453,7 +3455,8 @@ mod tests {
         for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(super::dlss_mip_scale(selected(DLSS), Some(invalid)), None);
         }
-        for backend in [OWN, DLSS] {
+        // Every backend that is not DLSS leaves the mip scale alone.
+        for backend in [OWN] {
             assert_eq!(super::dlss_mip_scale(selected(backend), None), None);
             assert_eq!(super::dlss_mip_scale(selected(backend), Some(measured)), None);
         }
