@@ -495,13 +495,12 @@ struct Pacing {
     generating: bool,
     /// The generator is asked for, also before the present that starts it.
     dlss: bool,
-    fsr: bool,
     xess: bool,
 }
 
 impl Pacing {
     const fn holds(self) -> bool {
-        self.limit || self.generating || self.dlss || self.fsr || self.xess
+        self.limit || self.generating || self.dlss || self.xess
     }
 }
 
@@ -510,7 +509,6 @@ fn sleep_held() -> bool {
         limit: GIVEN_LIMIT.load(Relaxed) != 0,
         generating: crate::dlssfg::running().is_some(),
         dlss: crate::streamline::active() && crate::dlssfg::dlss_wanted(),
-        fsr: crate::dlssfg::fsr_wanted(),
         xess: crate::xefg::reserves_latency(),
     }
     .holds()
@@ -1821,7 +1819,7 @@ mod tests {
         let none = Pacing::default();
         assert!(!none.holds());
         for pacing in [
-            Pacing { fsr: true, ..none },
+            Pacing { xess: true, ..none },
             Pacing { dlss: true, ..none },
             Pacing { xess: true, ..none },
             Pacing { generating: true, ..none },

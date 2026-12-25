@@ -63,7 +63,6 @@ pub mod rrraw;
 pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod xefg;
-mod fsrfg;
 mod cache_gc;
 pub mod capture;
 pub mod color_filter;

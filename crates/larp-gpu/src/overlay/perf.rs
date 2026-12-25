@@ -914,7 +914,6 @@ mod sampler {
             let at = Instant::now();
             let off = FrameGen::default();
             let dlss = FrameGen { each: 1, running: Some(Generator::Dlss), ..off };
-            let fsr = FrameGen { each: 1, running: Some(Generator::Fsr), ..off };
             let xess = FrameGen { xess: Some(2), ..dlss };
             for size in [Size::Simple, Size::Full] {
                 let mut s = Sampler::new(size as u32, at);
@@ -925,7 +924,7 @@ mod sampler {
                 let plain = s.view_with(off, None);
                 assert!(plain.frame_generation.is_none());
                 assert!(s.view_with(FrameGen { each: 0, ..dlss }, None).frame_generation.is_none());
-                for (fg, backend) in [(dlss, "DLSS"), (fsr, "FSR"), (FrameGen { each: 1, ..off }, "")] {
+                for (fg, backend) in [(dlss, "DLSS"), (FrameGen { each: 1, ..off }, "")] {
                     let view = s.view_with(fg, None);
                     assert_eq!(view.lows, plain.lows);
                     assert_eq!(view.fps, Some(100.0));

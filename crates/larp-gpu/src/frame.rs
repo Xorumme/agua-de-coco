@@ -799,9 +799,7 @@ pub(crate) extern "system" fn wait(
         // flip's gate intact until Present consumes it.
         let reserve = if kind == FLIP && limit >= interval {
             cadence::GATE_ARMED.store(false, Ordering::Relaxed);
-            let fsr = generating && (crate::dlssfg::fsr_wanted()
-                || crate::dlssfg::running() == Some(crate::dlssfg::Generator::Fsr));
-            let direct = gate_enabled && hold_ns == 0 && !fsr;
+            let direct = gate_enabled && hold_ns == 0;
             timer.cadence.begin(now, interval, direct, crate::dlssfg::generated_each())
                 // While occluded keep the whole wait at the flip. Still
                 // timestamp the first accepted entry to restart from it.

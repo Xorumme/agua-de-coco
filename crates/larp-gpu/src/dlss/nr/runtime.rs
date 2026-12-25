@@ -882,15 +882,13 @@ mod tests {
 
     #[test]
     fn dlss_count_covers_both_sides_of_a_presenter_switch() {
-        use crate::dlssfg::Generator::{Dlss, Fsr};
+        use crate::dlssfg::Generator::Dlss;
         for (wanted, running, active, expected) in [
             (0, None, 0, 0), // Off or XeSS
             (1, None, 0, 1),
             (0, Some(Dlss), 1, 1),
             (1, Some(Dlss), 3, 3),
             (2, Some(Dlss), 1, 2),
-            (1, Some(Fsr), 3, 1),
-            (0, Some(Fsr), 3, 0),
         ] {
             assert_eq!(dlss_fg_count(wanted, running, active), expected);
         }
