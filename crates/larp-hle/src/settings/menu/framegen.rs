@@ -114,13 +114,13 @@ fn generator(live: &Live, c: Choice) -> Report {
 fn loaded(live: &Live, c: Choice) -> Report {
     if live.upscaling {
         let mut report = limit(live, c);
-        if c.rate >= 2 && c.saved.is_none() && live.auto == Some(Backend::Fsr)
+        if c.rate >= 2 && c.saved.is_none()
             && let Err(why @ (Blocked::Startup | Blocked::NeedsUnlock | Blocked::NotInstalled)) = live.of(Backend::Dlss)
         {
             let hint = if why == Blocked::NotInstalled {
-                format!("Auto uses FSR this session. {}", reason(Backend::Dlss, why))
+                format!("Auto has nothing to generate with. {}", reason(Backend::Dlss, why))
             } else {
-                "Auto uses FSR this session. For DLSS, check the frame generation settings in the launcher and restart the game.".into()
+                "For DLSS frame generation, check the settings in the launcher and restart the game.".into()
             };
             report.notice = Some(match report.notice {
                 Some(limit) => format!("{limit} {hint}"),
@@ -166,7 +166,6 @@ fn limit(live: &Live, c: Choice) -> Report {
         return Report::default();
     }
     let why = match (backend, live.dlss_stack) {
-        (Backend::Fsr, _) => format!("FSR supports up to {most}x."),
         (Backend::Xess, _) => format!("XeSS supports up to {most}x on this GPU."),
         (Backend::Dlss, DlssStack::Native) if most == 2 => {
             "On RTX 40, 3x and 4x need Unlock frame generation in the launcher and a restart.".into()
@@ -184,11 +183,9 @@ fn limit(live: &Live, c: Choice) -> Report {
 
 /// Auto found nothing: say why for the generator this GPU would use.
 fn none(live: &Live) -> Report {
-    let first = match live.of(Backend::Dlss) {
-        Err(Blocked::RequiresNvidia) => Backend::Fsr,
-        _ => Backend::Dlss,
-    };
-    live.of(first).err().map_or_else(Report::default, |why| blocked(live, first, why))
+    live.of(Backend::Dlss)
+        .err()
+        .map_or_else(Report::default, |why| blocked(live, Backend::Dlss, why))
 }
 
 /// Why `backend` cannot run, and the remedy.
@@ -237,9 +234,9 @@ mod tests {
     const TWO: Cap = Cap { most: 2, known: true };
     const FOUR: Cap = Cap { most: 4, known: true };
 
-    fn session(dlss: Result<Cap, Blocked>, fsr: Result<Cap, Blocked>, xess: Result<Cap, Blocked>) -> Live {
-        let generators = [dlss, fsr, xess];
-        let auto = [Backend::Xess, Backend::Dlss, Backend::Fsr].into_iter()
+    fn session(dlss: Result<Cap, Blocked>, xess: Result<Cap, Blocked>) -> Live {
+        let generators = [dlss, xess];
+        let auto = [Backend::Xess, Backend::Dlss].into_iter()
             .find(|&b| generators[b as usize].is_ok());
         Live { generators, auto, upscaling: true, ..Live::default() }
     }
@@ -251,14 +248,14 @@ mod tests {
     /// RTX 3070, frame generation off at launch, DLSS 2x to 4x picked in F10.
     #[test]
     fn dlss_that_was_not_loaded_never_looks_active() {
-        let live = session(Err(Blocked::NeedsUnlock), Ok(TWO), Err(Blocked::Startup));
+        let live = session(Err(Blocked::NeedsUnlock), Err(Blocked::Startup));
         for rate in 2..=4 {
             for report in [multiplier(&live, pick(rate, Some(Backend::Dlss))), generator(&live, pick(rate, Some(Backend::Dlss)))] {
                 assert!(report.blocked);
                 assert_eq!(report.tag.as_deref(), Some("Restart required"));
                 assert_eq!(report.applies, Some("After a restart"));
                 let notice = report.notice.unwrap();
-                for part in ["Unlock frame generation", "DLSS INT8", "restart", "pick FSR"] {
+                for part in ["Unlock frame generation", "DLSS INT8", "restart"] {
                     assert!(notice.contains(part), "{notice}");
                 }
             }
@@ -267,25 +264,13 @@ mod tests {
     }
 
     #[test]
-    fn auto_explains_the_dlss_restart_without_blocking_fsr() {
-        for why in [Blocked::Startup, Blocked::NeedsUnlock, Blocked::NotInstalled] {
-            let live = session(Err(why), Ok(TWO), Err(Blocked::Startup));
-            assert_eq!(auto_label(&live), "Auto (FSR)");
-            for rate in [2, 4] {
-                let report = multiplier(&live, pick(rate, None));
-                assert_eq!(generator(&live, pick(rate, None)), report);
-                assert!(!report.blocked && report.applies.is_none());
-                let text = report.notice.unwrap();
-                assert!(text.contains("Auto uses FSR") && text.contains("DLSS") && text.contains("restart"));
-                assert_eq!(text.contains("Install it under System"), why == Blocked::NotInstalled);
-                assert_eq!(text.contains("FSR supports up to 2x"), rate == 4);
-            }
-            assert_eq!(generator(&live, pick(1, None)), Report::default());
-            assert_eq!(multiplier(&live, pick(2, Some(Backend::Fsr))), Report::default());
+    fn auto_without_a_generator_says_what_this_gpu_would_use() {
+        let rtx = session(Err(Blocked::NeedsUnlock), Err(Blocked::NotInstalled));
+        assert_eq!(auto_label(&rtx), "Auto (none)");
+        for report in [multiplier(&rtx, pick(2, None)), generator(&rtx, pick(2, None))] {
+            assert_eq!(report.tag.as_deref(), Some("Restart required"));
+            assert!(report.notice.unwrap().starts_with("DLSS"));
         }
-        let amd = session(Err(Blocked::RequiresNvidia), Ok(TWO), Err(Blocked::Startup));
-        assert_eq!(multiplier(&amd, pick(2, None)), Report::default());
-        assert_eq!(generator(&amd, pick(2, None)), Report::default());
     }
 
     #[test]
@@ -301,12 +286,12 @@ mod tests {
             (Blocked::GameBuild, "Unavailable", "game build"),
             (Blocked::Unsupported("Update the driver."), "Unavailable", "Update the driver."),
         ] {
-            let live = session(Err(why), Err(Blocked::NotInstalled), Err(Blocked::NotInstalled));
+            let live = session(Err(why), Err(Blocked::NotInstalled));
             for report in [multiplier(&live, pick(2, Some(Backend::Dlss))), generator(&live, pick(2, Some(Backend::Dlss)))] {
                 assert!(report.blocked);
                 assert_eq!(report.tag.as_deref(), Some(tag));
                 let notice = report.notice.unwrap();
-                assert!(notice.contains(part) && !notice.contains("pick"), "{notice}");
+                assert!(notice.contains(part), "{notice}");
                 assert_ne!(report.applies, None);
                 assert_eq!(report.applies == Some("After a restart"), why.restart());
             }
@@ -314,67 +299,53 @@ mod tests {
     }
 
     #[test]
-    fn auto_without_a_generator_explains_the_one_this_gpu_would_use() {
-        let amd = session(Err(Blocked::RequiresNvidia), Err(Blocked::NotInstalled), Err(Blocked::NotInstalled));
-        let rtx = session(Err(Blocked::NeedsUnlock), Err(Blocked::NotInstalled), Err(Blocked::NotInstalled));
-        for (live, tag, name) in [(amd, "Not installed", "FSR"), (rtx, "Restart required", "DLSS")] {
-            assert_eq!(auto_label(&live), "Auto (none)");
-            for report in [multiplier(&live, pick(2, None)), generator(&live, pick(2, None))] {
-                assert_eq!(report.tag.as_deref(), Some(tag));
-                assert!(report.notice.unwrap().starts_with(name));
-            }
-        }
-    }
-
-    #[test]
     fn a_rate_above_the_cap_says_what_really_runs() {
-        let unlocked = session(Ok(FOUR), Ok(TWO), Err(Blocked::Startup));
-        let native = session(Ok(TWO), Ok(TWO), Err(Blocked::Startup));
+        let unlocked = session(Ok(FOUR), Err(Blocked::Startup));
+        let native = session(Ok(TWO), Err(Blocked::Startup));
         for stack in [DlssStack::Native, DlssStack::Int8, DlssStack::Unlocker] {
             let live = Live { dlss_stack: stack, ..unlocked.clone() };
             assert_eq!(auto_label(&live), "Auto (DLSS)");
             assert_eq!(multiplier(&live, pick(4, None)), Report::default());
         }
-        for (live, stack, backend, part) in [
-            (&unlocked, DlssStack::Unlocker, Backend::Fsr, "FSR supports up to 2x"),
-            (&native, DlssStack::Native, Backend::Dlss, "need Unlock frame generation"),
-            (&native, DlssStack::Int8, Backend::Dlss, "DLSS INT8 supports up to 2x"),
-            (&native, DlssStack::Unlocker, Backend::Dlss, "GPU and driver"),
+        for (live, stack, part) in [
+            (&native, DlssStack::Native, "need Unlock frame generation"),
+            (&native, DlssStack::Int8, "DLSS INT8 supports up to 2x"),
+            (&native, DlssStack::Unlocker, "GPU and driver"),
         ] {
             for rate in 2..=4 {
-                for (running, says) in [(None, "Runs at 2x."), (Some((backend, 2)), "Active at 2x.")] {
+                for (running, says) in [(None, "Runs at 2x."), (Some((Backend::Dlss, 2)), "Active at 2x.")] {
                     let live = Live { dlss_stack: stack, running, ..live.clone() };
-                    let report = multiplier(&live, pick(rate, Some(backend)));
+                    let report = multiplier(&live, pick(rate, Some(Backend::Dlss)));
                     assert_eq!(report.tag.as_deref(), (rate > 2).then_some("2x maximum"));
                     assert_eq!((report.blocked, report.applies), (false, None));
                     if let Some(notice) = &report.notice {
                         assert!(notice.starts_with(says) && notice.contains(part), "{notice}");
                     }
-                    assert_eq!(generator(&live, pick(rate, Some(backend))), report);
+                    assert_eq!(generator(&live, pick(rate, Some(Backend::Dlss))), report);
                 }
             }
         }
         // RTX 50 says 4x only after its first generated frame.
-        let early = session(Ok(Cap { most: 2, known: false }), Ok(TWO), Err(Blocked::Startup));
+        let early = session(Ok(Cap { most: 2, known: false }), Err(Blocked::Startup));
         assert_eq!(multiplier(&early, pick(4, None)), Report::default());
     }
 
     #[test]
-    fn xess_waits_for_a_start_while_the_generator_before_goes_on() {
-        let live = Live { running: Some((Backend::Fsr, 2)), ..session(Err(Blocked::NeedsUnlock), Ok(TWO), Err(Blocked::Startup)) };
-        let c = Choice { rate: 2, saved: Some(Backend::Xess), run: Some(Backend::Fsr) };
+    fn xess_waits_for_a_start_while_dlss_goes_on() {
+        let live = Live { running: Some((Backend::Dlss, 2)), ..session(Err(Blocked::NeedsUnlock), Err(Blocked::Startup)) };
+        let c = Choice { rate: 2, saved: Some(Backend::Xess), run: Some(Backend::Dlss) };
         let row = generator(&live, c);
         assert_eq!(row.tag.as_deref(), Some("Restart required"));
-        assert!(row.notice.unwrap().ends_with("Until then, FSR keeps running."));
+        assert!(row.notice.unwrap().ends_with("Until then, DLSS keeps running."));
         let rate = multiplier(&live, c);
         assert_eq!((rate.tag, rate.blocked), (None, false));
-        assert_eq!(rate.notice.unwrap(), "FSR is used until you restart the game. XeSS then takes over.");
+        assert_eq!(rate.notice.unwrap(), "DLSS is used until you restart the game. XeSS then takes over.");
 
         // And the other way round, also back to Auto.
         let xess = Err(Blocked::XessChosen);
-        let live = session(xess, xess, Ok(TWO));
+        let live = session(xess, Ok(TWO));
         assert_eq!(auto_label(&live), "Auto (XeSS)");
-        for saved in [Some(Backend::Fsr), Some(Backend::Dlss), None] {
+        for saved in [Some(Backend::Dlss), None] {
             let c = Choice { rate: 2, saved, run: Some(Backend::Xess) };
             assert_eq!(generator(&live, c).tag.as_deref(), Some("Restart required"));
             assert!(!multiplier(&live, c).blocked);
@@ -388,23 +359,21 @@ mod tests {
             (Blocked::NotInstalled, "XeSS frame generation is not installed. Install it"),
             (Blocked::Unsupported("XeSS could not start."), "XeSS could not start."),
         ] {
-            let live = session(Err(Blocked::NeedsUnlock), Ok(TWO), Err(why));
-            let c = Choice { rate: 2, saved: Some(Backend::Xess), run: Some(Backend::Fsr) };
+            let live = session(Err(Blocked::NeedsUnlock), Err(why));
+            let c = Choice { rate: 2, saved: Some(Backend::Xess), run: Some(Backend::Dlss) };
             let notice = multiplier(&live, c).notice.unwrap();
-            assert!(notice.starts_with("FSR is used until you restart the game.") && notice.contains(part), "{notice}");
+            assert!(notice.starts_with("DLSS is used until you restart the game.") && notice.contains(part), "{notice}");
             assert!(!notice.contains("takes over"), "{notice}");
         }
-        // The same from XeSS to a generator this PC does not have.
-        let live = session(Err(Blocked::RequiresNvidia), Err(Blocked::XessChosen), Ok(TWO));
-        for (saved, part) in [(Backend::Dlss, "needs an NVIDIA RTX GPU"), (Backend::Fsr, "FSR then takes over")] {
-            let c = Choice { rate: 2, saved: Some(saved), run: Some(Backend::Xess) };
-            assert!(multiplier(&live, c).notice.unwrap().contains(part));
-        }
+        // From XeSS back to a generator this PC does not have.
+        let live = session(Err(Blocked::RequiresNvidia), Ok(TWO));
+        let c = Choice { rate: 2, saved: Some(Backend::Dlss), run: Some(Backend::Xess) };
+        assert!(multiplier(&live, c).notice.unwrap().contains("needs an NVIDIA RTX GPU"));
     }
 
     #[test]
     fn xess_started_at_2x_shows_its_maximum_when_a_higher_rate_is_picked() {
-        let live = session(Err(Blocked::XessChosen), Err(Blocked::XessChosen), Ok(TWO));
+        let live = session(Err(Blocked::XessChosen), Ok(TWO));
         for rate in 2..=4 {
             let report = multiplier(&live, pick(rate, Some(Backend::Xess)));
             assert_eq!(report.tag.as_deref(), (rate > 2).then_some("2x maximum"));
@@ -413,19 +382,17 @@ mod tests {
 
     #[test]
     fn no_row_applies_now_without_an_upscaler() {
-        let live = Live { upscaling: false, ..session(Ok(FOUR), Ok(TWO), Err(Blocked::Startup)) };
-        for saved in [None, Some(Backend::Dlss), Some(Backend::Fsr)] {
+        let live = Live { upscaling: false, ..session(Ok(FOUR), Err(Blocked::Startup)) };
+        for saved in [None, Some(Backend::Dlss)] {
             for report in [multiplier(&live, pick(2, saved)), generator(&live, pick(2, saved))] {
                 assert!(report.blocked && report.notice.unwrap().contains("upscaling"));
                 assert_eq!((report.tag.as_deref(), report.applies), (Some("Not running"), Some("With upscaling on")));
             }
         }
         assert_eq!(live.ready().count(), 0);
-        // A generator that is not loaded gives its own reason, and no other
-        // one is offered as working now.
-        let xess = generator(&live, Choice { rate: 2, saved: Some(Backend::Xess), run: Some(Backend::Fsr) });
+        // A generator that is not loaded gives its own reason.
+        let xess = generator(&live, Choice { rate: 2, saved: Some(Backend::Xess), run: Some(Backend::Dlss) });
         assert_eq!(xess.applies, Some("After a restart"));
-        assert!(!xess.notice.unwrap().contains("pick"));
         assert_eq!(multiplier(&live, pick(1, None)), Report::default());
     }
 }
