@@ -158,9 +158,9 @@ mod tests {
         });
         let graph = view.size();
         for (output, menu, hud, with_graph, banner) in [
-            ((1920, 1080), (1272, 756), (269, 114), (269, 173), (384, 86)),
-            ((2560, 1440), (1696, 1008), (358, 152), (358, 230), (512, 115)),
-            ((3840, 2160), (2544, 1512), (538, 228), (538, 346), (768, 173)),
+            ((1920, 1080), (1060, 630), (269, 114), (269, 173), (384, 86)),
+            ((2560, 1440), (1187, 706), (280, 119), (280, 180), (512, 115)),
+            ((3840, 2160), (1781, 1058), (376, 160), (376, 242), (768, 173)),
         ] {
             let pixels = |size: Size, fit: Fit| {
                 ((size.width * fit.scale).round() as u32, (size.height * fit.scale).round() as u32)
@@ -206,7 +206,7 @@ mod tests {
             for percent in [75, 100, 115] {
                 let panel = settings(output, percent).unwrap();
                 let base = (output.0 as f32 / 1600.0).min(output.1 as f32 / 900.0);
-                assert_eq!(panel.scale, base * (percent as f32 / 100.0));
+                assert_eq!(panel.scale, shrunk(base * (percent as f32 / 100.0)));
                 let w = (SIZE.width * panel.scale).round() as u32;
                 let h = (SIZE.height * panel.scale).round() as u32;
                 assert!(w + 2 * panel.x <= output.0 && w + 2 * panel.x + 1 >= output.0);
@@ -229,7 +229,7 @@ mod tests {
         for percent in [75, 100, 125, 150, 200] {
             let fit = corner(output, compact, percent, PanelPosition::TopLeft).unwrap();
             assert_eq!((fit.x, fit.y), (17, 17));
-            let expected = (0.96 * percent as f32 / 100.0).max(11.0 / 13.5);
+            let expected = shrunk(0.96 * percent as f32 / 100.0).max(11.0 / 13.5);
             assert!((fit.scale - expected).abs() < 0.001);
         }
         assert!(corner((1280, 720), compact, 75, PanelPosition::TopLeft).unwrap().scale * 13.5 >= 11.0);
