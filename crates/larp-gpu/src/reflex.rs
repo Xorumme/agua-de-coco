@@ -255,6 +255,24 @@ static GIVEN_LIMIT: AtomicU32 = AtomicU32::new(u32::MAX);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 const NONE: u8 = u8::MAX;
 
+/// Whether the card is to be kept at its highest performance state whatever
+/// the load (`crate::cardawake`, the driver's "boost"), and whether it was
+/// last told so. Separate from the mode: the boost holds the clocks and the
+/// mode's sleep is given apart from it. Adapted from recompdev/tequila
+/// (GPL-3.0).
+/// One thread at a time gives the driver a mode or the boost.
+static GIVING: Mutex<()> = Mutex::new(());
+
+static LIFT: AtomicBool = AtomicBool::new(false);
+static GIVEN_LIFT: AtomicBool = AtomicBool::new(false);
+
+/// Asks that the card stay at its highest performance state whatever the load,
+/// or no longer. The driver hears of it as it does of the mode, at the title's
+/// next tick or present ([`give_lift`]).
+pub(crate) fn lift(awake: bool) {
+    LIFT.store(awake, Relaxed);
+}
+
 /// Asks for `mode`, from any thread at any time.
 pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
@@ -1118,6 +1136,11 @@ fn api() -> Option<Backend> {
     if GIVEN.load(Relaxed) != wanted || GIVEN_LIMIT.load(Relaxed) != limit {
         give(wanted, limit);
     }
+    // The card's clocks are asked for whatever the mode, and taken back the
+    // same way: on its own, beside the mode's sleep.
+    if LIFT.load(Relaxed) != GIVEN_LIFT.load(Relaxed) && GIVEN.load(Relaxed) != NONE {
+        give_lift();
+    }
     if !ACTIVE.load(Relaxed) {
         return None;
     }
@@ -1135,6 +1158,33 @@ pub(crate) fn presenting_frame() -> u64 {
     PRESENTING.load(Relaxed)
 }
 
+/// Gives the card's "keep the clocks up" to the driver, on or off, the way
+/// [`give`] gives the mode: one thread at a time. Nothing is given while the
+/// mode has never been given (`NONE`): the driver takes the boost with the
+/// mode, and the next [`give`] carries whatever [`LIFT`] says.
+#[cold]
+fn give_lift() {
+    let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let lift = LIFT.load(Relaxed);
+    if GIVEN_LIFT.swap(lift, Relaxed) == lift {
+        return;
+    }
+    let mode = GIVEN.load(Relaxed);
+    let boost = lift || mode == Mode::Boost as u8;
+    let streamline = crate::streamline::active();
+    let given = if streamline && mode != Mode::Off as u8 {
+        // Streamline carries the boost with the mode it is given; ask again
+        // with it so the driver hears of the change.
+        crate::streamline::reflex_mode(
+            u32::from(if boost { Mode::Boost as u8 } else { mode }),
+            GIVEN_LIMIT.load(Relaxed),
+        )
+    } else {
+        API.get().and_then(|api| api.as_ref().ok()).is_some_and(|api| api.give_mode(false, boost) == 0)
+    };
+    tracing::info!(awake = lift, given, "the card's clocks: kept up while the title draws next to nothing");
+}
+
 /// Gives the mode asked for to the driver: one thread at a time. The call
 /// that gives it and the change of activation are made under the
 /// [`Frames`] lock, which every marker is made under: no marker goes to
@@ -1143,7 +1193,6 @@ pub(crate) fn presenting_frame() -> u64 {
 /// ([`tick_begin`]) never holds it. Lock order: this one, then [`Frames`].
 #[cold]
 fn give(wanted: u8, limit: u32) {
-    static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     if GIVEN.load(Relaxed) == wanted && GIVEN_LIMIT.load(Relaxed) == limit {
         return;
@@ -1189,7 +1238,9 @@ fn give(wanted: u8, limit: u32) {
             false
         }
         Some(Ok(api)) => {
-            let boost = wanted == Mode::Boost as u8;
+            // The card kept awake holds the clocks up whether or not the
+            // player's mode asks for the boost; the next change hands it back.
+            let boost = wanted == Mode::Boost as u8 || LIFT.load(Relaxed);
             let status = api.give_mode(on, boost);
             if status != 0 {
                 tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");

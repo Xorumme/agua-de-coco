@@ -22474,6 +22474,10 @@ impl Meter {
         let detail = hitch_detail::enabled().map(|t| t.take());
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
+        // A frame of few draws leaves the card to fall asleep behind it, and
+        // it wakes 200 to 300 ms late. Kept up while the title draws next to
+        // nothing, and given work on a black screen (`crate::cardawake`).
+        crate::cardawake::frame(frame_draws);
         let card_copies_now = inline_card_copies();
         let card_barriers_now = inline_card_barriers();
         let frame_card_copies = card_copies_now.saturating_sub(HITCH_CARD_COPIES_PREV.swap(card_copies_now, Ordering::Relaxed));

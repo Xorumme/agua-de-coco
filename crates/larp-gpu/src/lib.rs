@@ -32,6 +32,7 @@ mod made;
 mod heaps;
 mod refill;
 mod sparse;
+pub mod cardawake;
 pub mod cardmem;
 mod hostmem;
 mod poolheap;
