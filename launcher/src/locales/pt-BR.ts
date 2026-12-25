@@ -1,4 +1,8 @@
 export default {
+  "O do jogo (TAAU) desenha em 1280x720 no 1920x1080. O DLSS muda a escala de render e precisa de RTX.": "O do jogo (TAAU) desenha em 1280x720 no 1920x1080. O DLSS muda a escala de render e precisa de RTX.",
+  "Quadros gerados entre os quadros do jogo: um, dois ou tres para cada (2x a 4x, no maximo o que a placa oferece).": "Quadros gerados entre os quadros do jogo: um, dois ou tres para cada (2x a 4x, no maximo o que a placa oferece).",
+  "O que gera os quadros entre os do jogo: a geracao de quadros DLSS da NVIDIA, pela Streamline (RTX 40/50).": "O que gera os quadros entre os do jogo: a geracao de quadros DLSS da NVIDIA, pela Streamline (RTX 40/50).",
+  "DLSS needs an RTX card. Auto picks it when the card can run it.": "O DLSS precisa de uma placa RTX. Automatico usa quando a placa consegue rodar.",
   "Abre ou fecha os ajustes. Restaurar volta para F10.": "Abre ou fecha os ajustes. Restaurar volta para F10.",
   "Ajuste fino do bias de textura. Negativo mais nitido, positivo mais borrado. Some do F10 de proposito.": "Ajuste fino do bias de textura. Negativo mais nitido, positivo mais borrado. Some do F10 de proposito.",
   "Alterna o painel entre Desligado, Simples e Completo. Escolha Desligado para desativar o atalho.": "Alterna o painel entre Desligado, Simples e Completo. Escolha Desligado para desativar o atalho.",

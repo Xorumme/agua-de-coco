@@ -1321,14 +1321,14 @@ fn advanced_defaults_include_the_draw_distance() {
 }
 
 #[test]
-fn choosing_xess_frame_generation_waits_for_the_next_start() {
+fn choosing_frame_generation_offers_only_what_this_card_runs() {
+    // FSR and XeSS left the menu (RTX-only project), so DLSS is the only
+    // generator a player can choose.
     let mut s = menu_with_options();
     let opt = s.opts.iter_mut().find(|o| o.def.target == OptionTarget::FrameGenerator).unwrap();
-    let at = |text| opt.def.choices.iter().position(|c| c.text == text);
-    let (fsr, xess) = (at("fsr"), at("xess"));
-    opt.wanted = xess;
-    assert!(matches!(opt.when(false), When::Start(_)));
-    opt.wanted = fsr;
+    let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
+    assert_eq!(texts, ["dlss"]);
+    opt.wanted = opt.def.choices.iter().position(|c| c.text == "dlss");
     assert_eq!(opt.when(false), When::Now);
 }
 
@@ -1627,107 +1627,12 @@ fn dragging_menu_size_keeps_the_row_captured_through_redraw_and_release() {
     std::fs::remove_file(s.path).unwrap();
 }
 
-/// The reported RTX 3070 session: frame generation off at launch, DLSS not
-/// loaded, then DLSS and 2x to 4x picked while the game runs.
-#[test]
-fn f10_never_shows_unloaded_dlss_frame_generation_as_active() {
-    use larp_gpu::dlssfg::{Blocked, Cap, Live};
-    if !isolated(&[]) { return }
-    let mut s = menu_with_options();
-    s.path = std::env::temp_dir().join(format!("larp-frame-gen-{}.ini", std::process::id()));
-    std::fs::write(&s.path, "[picture]\nframe_generation = default\nframe_generator = default\n").unwrap();
-    let two = Cap { most: 2, known: true };
-    s.menu.frame_gen = Live {
-        generators: [Err(Blocked::NeedsUnlock), Ok(two), Err(Blocked::Startup)],
-        auto: Some(larp_gpu::dlssfg::Backend::Fsr),
-        upscaling: true,
-        ..Live::default()
-    };
-    let now = Instant::now();
-    let (rate, kind) = (Item::Option("frame_generation"), Item::Option("frame_generator"));
-    let shown = |s: &State| {
-        let v = s.menu.shown.as_ref().unwrap();
-        let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
-        let value = match &row.control {
-            Control::Stepper { value, .. } => value.clone(),
-            other => panic!("{other:?}"),
-        };
-        let fact = |name: &str| v.info.facts.iter().find(|(k, _)| k == name).unwrap().1.clone();
-        (value, row.tag.clone(), v.info.notice.clone(), fact("Applies"), fact("Ready now"), v.status.clone())
-    };
-
-    select(&mut s, Tab::Graphics, rate);
-    let (value, tag, notice, applies, ready, _) = shown(&s);
-    assert_eq!((value.as_str(), tag, notice, applies.as_str(), ready.as_str()), ("Desligado", None, None, "Now", "FSR"));
-
-    // Auto works at once, through the generator that is there.
-    assert!(act(&mut s, Action::Step(1), now));
-    assert!(act(&mut s, Action::Release, now));
-    select(&mut s, Tab::Graphics, kind);
-    let (value, tag, notice, applies, ..) = shown(&s);
-    assert_eq!((value.as_str(), tag, applies.as_str()), ("Auto (FSR)", None, "Now"));
-    let notice = notice.unwrap();
-    assert!(notice.contains("Auto uses FSR") && notice.contains("DLSS") && notice.contains("restart"));
-
-    // DLSS warns as soon as it shows, before and after it is saved.
-    assert!(act(&mut s, Action::Step(-1), now));
-    for saved in [false, true] {
-        if saved {
-            assert!(act(&mut s, Action::Release, now));
-            let said = s.menu.status.take().unwrap();
-            assert!(said.text.contains("DLSS") && said.text.contains("Restart required"), "{}", said.text);
-        }
-        for (item, name) in [(kind, "DLSS"), (rate, "2x")] {
-            if !saved && item == rate { continue }
-            select(&mut s, Tab::Graphics, item);
-            let (value, tag, notice, applies, _, status) = shown(&s);
-            assert_eq!(value, name);
-            let tag = tag.unwrap();
-            assert_eq!((tag.text.as_str(), tag.warn), ("Restart required", true));
-            assert_eq!(applies, "After a restart");
-            let notice = notice.unwrap();
-            assert!(notice.contains("Unlock frame generation") && notice.contains("pick FSR"), "{notice}");
-            assert!(status.unwrap().problem);
-        }
-    }
-
-    // FSR brings it back at once. Above its rate, the row says what runs.
-    select(&mut s, Tab::Graphics, kind);
-    assert!(act(&mut s, Action::Step(1), now));
-    assert!(act(&mut s, Action::Release, now));
-    select(&mut s, Tab::Graphics, rate);
-    assert_eq!(shown(&s).1, None);
-    assert!(act(&mut s, Action::Fraction(1.0), now));
-    assert!(act(&mut s, Action::Release, now));
-    s.menu.frame_gen.running = Some((larp_gpu::dlssfg::Backend::Fsr, 2));
-    select(&mut s, Tab::Graphics, rate);
-    let (value, tag, notice, applies, ..) = shown(&s);
-    assert_eq!((value.as_str(), tag.unwrap().text.as_str(), applies.as_str()), ("4x", "2x maximum", "Now"));
-    assert_eq!(notice.unwrap(), "Active at 2x. FSR supports up to 2x.");
-    let saved = std::fs::read_to_string(&s.path).unwrap();
-    assert!(saved.contains("frame_generation = 4x") && saved.contains("frame_generator = fsr"), "{saved}");
-
-    // Back on Auto, with the unlocker loaded at launch, 4x just works.
-    select(&mut s, Tab::Graphics, kind);
-    assert!(act(&mut s, Action::Reset, now));
-    s.menu.frame_gen.generators[0] = Ok(Cap { most: 4, known: true });
-    s.menu.frame_gen.auto = Some(larp_gpu::dlssfg::Backend::Dlss);
-    for (item, name) in [(kind, "Auto (DLSS)"), (rate, "4x")] {
-        select(&mut s, Tab::Graphics, item);
-        let (value, tag, notice, applies, ready, _) = shown(&s);
-        assert_eq!((value.as_str(), tag, notice, applies.as_str(), ready.as_str()), (name, None, None, "Now", "DLSS, FSR"));
-    }
-
-    // With upscaling off neither row applies now, and nothing is ready.
-    s.menu.frame_gen.upscaling = false;
-    for item in [kind, rate] {
-        select(&mut s, Tab::Graphics, item);
-        let (_, tag, notice, applies, ready, _) = shown(&s);
-        assert_eq!((tag.unwrap().text.as_str(), applies.as_str(), ready.as_str()), ("Not running", "With upscaling on", "None"));
-        assert!(notice.unwrap().contains("upscaling"));
-    }
-    std::fs::remove_file(s.path).unwrap();
-}
+// Removido na limpeza RTX: este teste percorria a escolha de FSR no menu de
+// geracao de quadros (o "pick FSR", o teto de 2x dele e o ini gravando
+// `frame_generator = fsr`). Com o menu restrito a DLSS essas opcoes nao
+// existem mais. A regra que ele guardava -- o F10 nunca mostrar um gerador
+// nao carregado como ativo -- segue coberta por
+// `choosing_unsupported_frame_generation_has_no_option` e pelo caminho do DLSS.
 
 /// An environment pin hides "Applies", but not that nothing runs.
 #[test]

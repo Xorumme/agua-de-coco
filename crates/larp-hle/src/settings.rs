@@ -362,11 +362,17 @@ fn parse_upscaler_scale_env(s: &Setting, text: &str) -> Option<f64> {
 /// (the generator's `ask_generator`: 1 DLSS, 2 FSR, 3 XeSS); only the
 /// upscaler has 0.
 fn parse_vendor_choice_env(s: &Setting, text: &str) -> Option<f64> {
+    // A number is accepted only where the option still offers it. The menu is
+    // restricted to the title's own upscaler and DLSS (this project targets
+    // RTX), so a hand-written `upscaler = 2` or `frame_generator = 3` from an
+    // older Vodka file must fall back to the default instead of quietly
+    // switching on a vendor that left the menu.
+    let offered = |value: f64| s.choices.iter().any(|c| c.value == value);
     match text.trim() {
-        "0" if s.target == Target::Upscaler => Some(0.0),
-        "1" => Some(1.0),
-        "2" => Some(2.0),
-        "3" => Some(3.0),
+        "0" if s.target == Target::Upscaler && offered(0.0) => Some(0.0),
+        "1" if offered(1.0) => Some(1.0),
+        "2" if offered(2.0) => Some(2.0),
+        "3" if offered(3.0) => Some(3.0),
         t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
     }
 }
@@ -2601,7 +2607,11 @@ mod tests {
         }
         let generator = SETTINGS.iter().find(|d| d.target == Target::FrameGenerator).unwrap();
         assert_eq!(parse_vendor_choice_env(generator, "0"), None);
-        assert_eq!(parse_vendor_choice_env(generator, " 3 "), Some(3.0));
+        // A number the option no longer offers falls back to the default: this
+        // project ships DLSS only, so `frame_generator = 3` (XeSS) from an
+        // older file must not switch on a vendor that left the menu.
+        assert_eq!(parse_vendor_choice_env(generator, " 3 "), None);
+        assert_eq!(parse_vendor_choice_env(generator, "1"), Some(1.0));
     }
 
     #[test]
