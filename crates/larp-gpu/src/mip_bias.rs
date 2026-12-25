@@ -56,6 +56,9 @@ pub(crate) enum Mode {
     Off,
     Auto,
     AutoSoft,
+    /// `log2(ratio)` while upscaling, and only where the sampler's own bias is
+    /// not already negative: never stacks on a bias the title wrote.
+    Stable,
     Offset(f32),
 }
 
@@ -67,6 +70,9 @@ pub(crate) fn parse(value: &str) -> Mode {
     }
     if value.eq_ignore_ascii_case("auto-soft") {
         return Mode::AutoSoft;
+    }
+    if value.eq_ignore_ascii_case("stable") {
+        return Mode::Stable;
     }
     match value.parse::<f32>() {
         Ok(v) if v.is_finite() => Mode::Offset(v.clamp(-MAX_OFFSET, MAX_OFFSET)),
@@ -104,18 +110,24 @@ fn describe(mode: Mode) -> String {
         Mode::Off => "off, the title's own bias".into(),
         Mode::Auto => "auto, log2(render/display) - 1 with upscaler on, else 0; nothing where the title's own upscaler bias is used".into(),
         Mode::AutoSoft => "auto-soft, log2(render/display) with upscaler on, else 0; nothing where the title's own upscaler bias is used".into(),
+        Mode::Stable => "stable, log2(render/display) while upscaling, on samplers whose own bias is not already negative".into(),
         Mode::Offset(v) => format!("offset {v:+.3}"),
     }
 }
 
 /// The offset to add for `mode`, given the scene's width over the display's
-/// (`None`: upscaler off). Always finite.
-pub(crate) fn offset(mode: Mode, ratio: Option<f32>) -> f32 {
+/// (`None`: upscaler off) and the sampler's own bias. Always finite.
+pub(crate) fn offset(mode: Mode, ratio: Option<f32>, own: f32) -> f32 {
     let log = |ratio: Option<f32>| ratio.filter(|r| r.is_finite() && *r > 0.0).map(f32::log2);
     let v = match mode {
         Mode::Off => 0.0,
         Mode::Auto => log(ratio).map_or(0.0, |l| l - 1.0),
         Mode::AutoSoft => log(ratio).unwrap_or(0.0),
+        // Below 1 only: DLAA and a native picture need no compensation, and a
+        // bias the title already made negative is left as it is, so nothing
+        // is added twice.
+        Mode::Stable if own.is_finite() && own >= 0.0 => log(ratio.filter(|&r| r < 1.0)).unwrap_or(0.0),
+        Mode::Stable => 0.0,
         Mode::Offset(v) => v,
     };
     if v.is_finite() {
@@ -127,10 +139,10 @@ pub(crate) fn offset(mode: Mode, ratio: Option<f32>) -> f32 {
 
 /// [`offset`] for one sampler. `biased`: it already has the title's upscaler
 /// bias, which `auto` and `auto-soft` would add a second time.
-fn offset_beside(mode: Mode, ratio: Option<f32>, biased: bool) -> f32 {
+fn offset_beside(mode: Mode, ratio: Option<f32>, biased: bool, own: f32) -> f32 {
     match mode {
         Mode::Auto | Mode::AutoSoft if biased => 0.0,
-        _ => offset(mode, ratio),
+        _ => offset(mode, ratio, own),
     }
 }
 
@@ -245,7 +257,8 @@ fn adjust_beside(desc: D3D12_SAMPLER_DESC, biased: impl FnOnce() -> bool) -> D3D
         return desc;
     }
     let ratio = render_ratio();
-    let (out, verdict) = apply(desc, offset_beside(mode, ratio, biased()));
+    let own = if desc.MipLODBias.is_nan() { 0.0 } else { desc.MipLODBias };
+    let (out, verdict) = apply(desc, offset_beside(mode, ratio, biased(), own));
     if SUMMARISED.load(Relaxed) {
         return out;
     }
@@ -256,7 +269,7 @@ fn adjust_beside(desc: D3D12_SAMPLER_DESC, biased: impl FnOnce() -> bool) -> D3D
         tracing::info!(
             "LARP_MIP_BIAS: {}; offset now {:+.3} (render/display {})",
             describe(mode),
-            offset(mode, ratio),
+            offset(mode, ratio, own),
             ratio.map_or("n/a, upscaler off".to_string(), |r| format!("{r:.3}"))
         );
     }
@@ -291,6 +304,7 @@ mod tests {
         assert_eq!(parse("inf"), Mode::Off);
         assert_eq!(parse(" auto "), Mode::Auto);
         assert_eq!(parse("AUTO-SOFT"), Mode::AutoSoft);
+        assert_eq!(parse(" STABLE "), Mode::Stable);
         assert_eq!(parse("-1.5"), Mode::Offset(-1.5));
         assert_eq!(parse("0.5"), Mode::Offset(0.5));
         assert_eq!(parse("-99"), Mode::Offset(-MAX_OFFSET));
@@ -300,39 +314,59 @@ mod tests {
     fn the_offsets_follow_the_guide() {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
         let r = |render: f32, display: f32| Some(render / display);
-        assert!(close(offset(Mode::Auto, r(720.0, 1080.0)), -1.585));
-        assert!(close(offset(Mode::Auto, r(720.0, 1440.0)), -2.0));
-        assert!(close(offset(Mode::Auto, r(720.0, 2160.0)), -2.585));
-        assert!(close(offset(Mode::AutoSoft, r(720.0, 1080.0)), -0.585));
-        assert!(close(offset(Mode::AutoSoft, r(720.0, 1440.0)), -1.0));
-        assert!(close(offset(Mode::AutoSoft, r(720.0, 2160.0)), -1.585));
+        assert!(close(offset(Mode::Auto, r(720.0, 1080.0), 0.0), -1.585));
+        assert!(close(offset(Mode::Auto, r(720.0, 1440.0), 0.0), -2.0));
+        assert!(close(offset(Mode::Auto, r(720.0, 2160.0), 0.0), -2.585));
+        assert!(close(offset(Mode::AutoSoft, r(720.0, 1080.0), 0.0), -0.585));
+        assert!(close(offset(Mode::AutoSoft, r(720.0, 1440.0), 0.0), -1.0));
+        assert!(close(offset(Mode::AutoSoft, r(720.0, 2160.0), 0.0), -1.585));
         // Without upscaler, or an unusable ratio: nothing.
         for ratio in [None, Some(0.0), Some(-1.0), Some(f32::NAN), Some(f32::INFINITY)] {
-            assert_eq!(offset(Mode::Auto, ratio), 0.0, "{ratio:?}");
-            assert_eq!(offset(Mode::AutoSoft, ratio), 0.0, "{ratio:?}");
+            assert_eq!(offset(Mode::Auto, ratio, 0.0), 0.0, "{ratio:?}");
+            assert_eq!(offset(Mode::AutoSoft, ratio, 0.0), 0.0, "{ratio:?}");
+            assert_eq!(offset(Mode::Stable, ratio, 0.0), 0.0, "{ratio:?}");
         }
-        assert_eq!(offset(Mode::Offset(0.5), None), 0.5);
-        assert_eq!(offset(Mode::Offset(f32::NAN), None), 0.0);
-        assert_eq!(offset(Mode::Off, r(720.0, 1080.0)), 0.0);
+        assert_eq!(offset(Mode::Offset(0.5), None, 0.0), 0.5);
+        assert_eq!(offset(Mode::Offset(f32::NAN), None, 0.0), 0.0);
+        assert_eq!(offset(Mode::Off, r(720.0, 1080.0), 0.0), 0.0);
+    }
+
+    #[test]
+    fn stable_compensates_upscaling_without_stacking_on_a_negative_bias() {
+        // `stable` adds `log2(ratio)` where the title's own bias is not
+        // already negative, and nothing at native output or above.
+        let stable = |own: f32, ratio: Option<f32>| {
+            let d = D3D12_SAMPLER_DESC { MipLODBias: own, ..desc(|_| ()) };
+            apply(d, offset(Mode::Stable, ratio, own)).0.MipLODBias
+        };
+        assert_eq!(stable(0.0, Some(0.5)), -1.0, "a plain sampler gets the curve");
+        assert_eq!(stable(0.25, Some(0.5)), -0.75, "it shifts a positive one");
+        assert_eq!(stable(-0.25, Some(0.5)), -0.25, "a negative one is left alone");
+        assert_eq!(stable(-1.5, Some(0.5)), -1.5, "so is the title's own curve");
+        assert_eq!(stable(0.25, Some(1.0)), 0.25, "native: nothing to compensate");
+        assert_eq!(stable(0.25, Some(1.5)), 0.25, "above native: nothing");
+        assert_eq!(stable(0.0, None), 0.0, "upscaler off: nothing");
     }
 
     #[test]
     fn the_curve_is_not_added_to_the_titles_own_and_a_number_is() {
         let ratio = Some(0.5);
         for mode in [Mode::Auto, Mode::AutoSoft] {
-            assert_eq!(offset_beside(mode, ratio, true), 0.0, "{mode:?}");
-            assert_eq!(offset_beside(mode, ratio, false), offset(mode, ratio), "{mode:?}");
+            assert_eq!(offset_beside(mode, ratio, true, 0.0), 0.0, "{mode:?}");
+            assert_eq!(offset_beside(mode, ratio, false, 0.0), offset(mode, ratio, 0.0), "{mode:?}");
         }
         for biased in [false, true] {
-            assert_eq!(offset_beside(Mode::Offset(0.5), ratio, biased), 0.5);
-            assert_eq!(offset_beside(Mode::Off, ratio, biased), 0.0);
+            assert_eq!(offset_beside(Mode::Offset(0.5), ratio, biased, 0.0), 0.5);
+            assert_eq!(offset_beside(Mode::Off, ratio, biased, 0.0), 0.0);
         }
         // Performance with the title's bias in full: the curve leaves it, a
         // number shifts it as in 0.8.1.
         let own = D3D12_SAMPLER_DESC { MipLODBias: -2.0, ..desc(|_| ()) };
-        let with = |mode| apply(own, offset_beside(mode, ratio, true)).0.MipLODBias;
+        let with = |mode| apply(own, offset_beside(mode, ratio, true, own.MipLODBias)).0.MipLODBias;
         assert_eq!(with(Mode::Auto), -2.0);
         assert_eq!(with(Mode::AutoSoft), -2.0);
+        // `stable` leaves a bias the title already made negative alone.
+        assert_eq!(with(Mode::Stable), -2.0);
         assert_eq!(with(Mode::Offset(0.5)), -1.5);
         assert_eq!(with(Mode::Offset(-0.5)), -2.5);
     }
