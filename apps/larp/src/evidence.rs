@@ -424,9 +424,9 @@ mod tests {
             Console::SeriesS,
         )
         .unwrap();
-        assert_eq!(s.requested, Some(larp_gpu::dlss::FSR));
+        assert_eq!(s.requested, Some(larp_gpu::dlss::DLSS));
         let mut gpu = device();
-        gpu.3 = larp_gpu::dlss::FSR;
+        gpu.3 = larp_gpu::dlss::DLSS;
         let text = s.canonical(gpu, None).unwrap();
         for field in [
             r#""preset":"default""#,
@@ -436,7 +436,7 @@ mod tests {
             r#""lazy":true"#,
             r#""overrides":[]"#,
             r#""frameCap":30"#,
-            r#""upscaler":"fsr""#,
+            r#""upscaler":"dlss""#,
         ] {
             assert!(text.contains(field), "{text}");
         }

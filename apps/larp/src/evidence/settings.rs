@@ -319,8 +319,6 @@ impl Settings {
         let upscaler = match backend {
             dlss::OWN => "off",
             dlss::DLSS => "dlss",
-            dlss::FSR => "fsr",
-            dlss::XESS => "xess",
             _ => bail!("unknown upscaler"),
         };
         self.fields.extend([

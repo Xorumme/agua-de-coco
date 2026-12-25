@@ -3508,7 +3508,7 @@ pub(crate) mod tests {
     /// Ray Reconstruction and DLSS stay on whatever is chosen, and nothing says that raw
     /// reflections are over.
     fn held() {
-        for other in [crate::dlss::OWN, crate::dlss::FSR, crate::dlss::XESS] {
+        for other in [crate::dlss::OWN, crate::dlss::DLSS] {
             crate::dlss::ask_upscaler(Some(other));
             assert!(crate::dlss::dlss_chosen(), "DLSS stays on");
         }
@@ -3530,7 +3530,7 @@ pub(crate) mod tests {
         assert!(configured() && !requested(), "it needs Ray Reconstruction on");
         crate::rr::ask(Some(true));
         assert!(requested() && isolating());
-        crate::dlss::ask_upscaler(Some(crate::dlss::FSR));
+        crate::dlss::ask_upscaler(Some(crate::dlss::OWN));
         assert!(!requested(), "and DLSS");
         crate::dlss::ask_upscaler(None);
         switch();
@@ -3613,7 +3613,7 @@ pub(crate) mod tests {
         assert_eq!(stood_down(), Some("Ray Reconstruction refused a frame"));
         assert!(status().contains("filters are back"), "{}", status());
         assert!(!crate::rr::asked(), "the player's own choice counts again");
-        crate::dlss::ask_upscaler(Some(crate::dlss::FSR));
+        crate::dlss::ask_upscaler(Some(crate::dlss::OWN));
         assert!(!crate::dlss::dlss_chosen());
         stand_down("again");
         assert!(!reset_wanted() && !frame_begins(true));

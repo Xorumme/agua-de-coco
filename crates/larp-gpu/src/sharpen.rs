@@ -1090,13 +1090,10 @@ pub fn status() -> String {
     }
     let backend = match crate::dlss::upscaler() {
         crate::dlss::DLSS => "DLSS",
-        crate::dlss::FSR if mode == Mode::Nis => "FSR",
-        crate::dlss::FSR => return "FSR's own sharpening (RCAS).".to_owned(),
         _ => return "The title's own upscaler is not sharpened.".to_owned(),
     };
     if let Some(why) = GIVEN_UP[mode as usize].get() {
-        let fallback = if backend == "FSR" { " Using FSR's own RCAS." } else { "" };
-        return format!("{} failed: {why}.{fallback}", mode.label());
+        return format!("{} failed: {why}.", mode.label());
     }
     if LAST_REQUEST.load(Relaxed) != 0 {
         let space = if HDR.load(Relaxed) { "linear HDR" } else { "SDR" };
