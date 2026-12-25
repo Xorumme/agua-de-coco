@@ -129,6 +129,7 @@ pub use sampler::{
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
+pub mod tonemap;
 mod memory;
 mod ram;
 mod shadow;

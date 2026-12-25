@@ -131,6 +131,49 @@ impl Canvas {
         }
     }
 
+    /// Lays a straight (not premultiplied) RGBA image into `rect`, scaled to
+    /// it, `size` pixels a side in `pixels`.
+    ///
+    /// The mark is drawn this way: a logo appears at two sizes on two panels,
+    /// and an embedded image needs no decoder and no file beside the
+    /// executable, unlike a PNG.
+    pub fn image(&mut self, rect: Rect, pixels: &[u8], size: u32) {
+        let side = size.max(1);
+        if !rect.x.is_finite() || !rect.y.is_finite() || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        if pixels.len() < (side * side * 4) as usize {
+            return;
+        }
+        let s = self.scale;
+        let (l, t) = (rect.x * s, rect.y * s);
+        let (w, h) = (rect.width * s, rect.height * s);
+        let left = l.floor() as i32;
+        let right = (l + w).ceil() as i32;
+        let top = t.floor() as i32;
+        let bottom = (t + h).ceil() as i32;
+        for y in top.max(self.rows.start)..bottom.min(self.rows.end) {
+            // Where this pixel sits in the image, in texel units.
+            let v = ((y as f32 + 0.5 - t) / h * side as f32).floor();
+            if v < 0.0 || v >= side as f32 {
+                continue;
+            }
+            for x in left.max(self.columns.start)..right.min(self.columns.end) {
+                let u = ((x as f32 + 0.5 - l) / w * side as f32).floor();
+                if u < 0.0 || u >= side as f32 {
+                    continue;
+                }
+                let i = ((v as u32 * side + u as u32) * 4) as usize;
+                let a = f32::from(pixels[i + 3]) / 255.0;
+                if a <= 0.0 {
+                    continue;
+                }
+                let colour = Rgb([pixels[i], pixels[i + 1], pixels[i + 2]]);
+                self.blend(x, y, colour, a);
+            }
+        }
+    }
+
     /// Keep one design unit (at least one pixel) of the local surface
     /// behind glyph edges. A fractional outer ring follows panel zoom.
     /// Raising alpha without changing straight RGB protects both dark ink

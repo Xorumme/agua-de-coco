@@ -124,12 +124,12 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
             Switch { default: false, get: mnk::aircraft_tenkeyless_enabled, set: mnk::set_aircraft_tenkeyless_enabled },
         ),
         Id::AutoPadLayout => (
-            "Match controller layout",
+            "Igualar ao layout do controle",
             "Keeps on-foot controls in step with the controller layout chosen in the game.",
             Switch { default: true, get: mnk::auto_pad_layout_enabled, set: mnk::set_auto_pad_layout },
         ),
         Id::PromptStyle => (
-            "Button icons",
+            "Icones dos botoes",
             "Which button icons the game shows.",
             Stepper {
                 names: &["Auto", "Keys", "Xbox", "PlayStation"],
@@ -148,7 +148,7 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
             "When the vehicle camera moves back behind you. Auto waits 1.5 seconds after you move the mouse. \
              Once active, press F8 to switch modes.",
             Stepper {
-                names: &["Off", "Auto", "Original"],
+                names: &["Desligado", "Automatico", "Original"],
                 default: AutoCenterMode::default() as usize,
                 get: || mnk::vehicle_auto_center_mode() as usize,
                 set: |i| mnk::set_vehicle_auto_center_mode(AutoCenterMode::from_u8(i as u8)),
@@ -159,7 +159,7 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
             "How long W takes to reach full gas while driving, like an analog trigger. A quick tap stays light. \
              Off gives full gas at once.",
             Stepper {
-                names: &["Off", "300 ms", "500 ms", "700 ms (recommended)", "1000 ms", "1500 ms"],
+                names: &["Desligado", "300 ms", "500 ms", "700 ms (recomendado)", "1000 ms", "1500 ms"],
                 default: 0,
                 get: gas_ramp_index,
                 set: |i| mnk::set_gas_rise_ms(GAS_RAMP_STEPS[i.min(GAS_RAMP_STEPS.len() - 1)]),
@@ -167,11 +167,11 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
         ),
         Id::Bind(i) => {
             let meta = mnk::CONTROLS.get(i);
-            let (label, about) = meta.map_or(("Key binding", "This action is unavailable."), binding_words);
+            let (label, about) = meta.map_or(("Tecla", "This action is unavailable."), binding_words);
             (label, about, Key(meta))
         }
         Id::ResetDefaults => (
-            "Reset mouse and keyboard",
+            "Restaurar mouse e teclado",
             "Restores every mouse and keyboard setting and every key binding.",
             Reset,
         ),
@@ -205,7 +205,7 @@ fn binding_words(meta: &mnk::ControlMeta) -> (&'static str, &'static str) {
         "Handbrake" => ("Handbrake", help!("For land vehicles with keyboard vehicle controls.")),
         "Horn" => ("Horn", help!()),
         "Headlights" => ("Headlights", help!("Requires Extra PC keys.")),
-        "VehicleAim" => ("Aim from vehicle", help!("Requires Extra PC keys.")),
+        "VehicleAim" => ("Mirar do veiculo", help!("Requires Extra PC keys.")),
         "AircraftYawLeft" => ("Turn left", help!()),
         "AircraftYawRight" => ("Turn right", help!()),
         "AircraftPitchForward" => ("Pitch forward", help!("Lower the nose. Bind both pitch directions to use them.")),
@@ -288,7 +288,7 @@ pub(super) fn control(id: Id, shown: Option<usize>, listening: bool) -> Control 
         }
         Field::Key(meta) => {
             let text = if listening {
-                "Press a key".to_owned()
+                "Aperte uma tecla".to_owned()
             } else {
                 meta.map_or_else(String::new, |m| mnk::format_binding(m.key))
             };
@@ -460,7 +460,7 @@ mod tests {
             let i = mnk::CONTROLS.iter().position(|m| m.key == "A").unwrap();
             bind(i, Some(6)).unwrap();
             assert_eq!(control(Id::Bind(i), None, false), Control::Key { text: "Mouse5".into(), listening: false });
-            assert_eq!(control(Id::Bind(i), None, true), Control::Key { text: "Press a key".into(), listening: true });
+            assert_eq!(control(Id::Bind(i), None, true), Control::Key { text: "Aperte uma tecla".into(), listening: true });
             assert!(!is_default(Id::Bind(i)));
             let confirm = || mnk::bound_keys().into_iter()
                 .find(|(button, _)| *button == larp_core::pad::PadControl::A)

@@ -26,7 +26,7 @@ pub fn status() -> String {
     if reduction_percent() != 0 && UNAVAILABLE.load(Ordering::Relaxed) {
         "Colour filter unavailable for this picture.".into()
     } else {
-        String::new()
+        crate::tonemap::status()
     }
 }
 
@@ -58,8 +58,10 @@ impl Filter {
         format: DXGI_FORMAT,
     ) -> Option<Arc<HostTexture>> {
         let percent = reduction_percent();
+        let curve = crate::tonemap::mode();
+        let wanted = percent != 0 || curve != 0;
         if self.fence.is_none() {
-            if percent == 0 {
+            if !wanted {
                 return None;
             }
             // SAFETY: a fence for our own lists on the graphics queue.
@@ -79,7 +81,7 @@ impl Filter {
                 "colour filter: device removed while checking the submission fence"
             ));
         }
-        if percent == 0 {
+        if !wanted {
             if finished >= self.sent {
                 *self = Self::default();
             }
@@ -126,6 +128,7 @@ impl Filter {
             kind.view,
             &mut self.output,
             percent,
+            curve,
         )?;
         // Like NR, read after the title's compute work and before it reuses the picture.
         if let Err(error) = host.run_own_over_picture(&work.list, fence, self.sent + 1) {
@@ -149,6 +152,7 @@ fn record(
     view: DXGI_FORMAT,
     output: &mut Option<Arc<HostTexture>>,
     percent: u8,
+    curve: u8,
 ) -> Option<Arc<HostTexture>> {
     if output.is_none() {
         let target = match nr::texture(
@@ -192,7 +196,7 @@ fn record(
         format,
         &scene.texture,
         view,
-        crate::planes::Layer::Corrected(f32::from(percent) / 100.0),
+        crate::planes::Layer::Corrected(f32::from(percent) / 100.0, curve),
     );
     // SAFETY: the list is still open and the pass leaves the target in RENDER_TARGET.
     unsafe { list.ResourceBarrier(&[transition(&target.texture, render, common)]) };

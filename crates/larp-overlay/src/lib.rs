@@ -12,6 +12,7 @@
 
 pub mod canvas;
 pub mod geometry;
+mod mark;
 pub mod notice;
 pub mod pad;
 pub mod perf;

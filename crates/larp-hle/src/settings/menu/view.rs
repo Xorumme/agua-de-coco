@@ -199,7 +199,7 @@ fn setting(s: &State, item: Item) -> Setting {
             }
             let listening = s.menu.rebind.as_ref().is_some_and(|rb| id == Id::Bind(rb.control_idx));
             let control = if id == Id::ResetDefaults && s.menu.armed {
-                Control::Button("Press again to reset".into())
+                Control::Button("Aperte de novo para restaurar".into())
             } else {
                 controls::control(id, pending, listening)
             };
@@ -211,7 +211,7 @@ fn setting(s: &State, item: Item) -> Setting {
             let label = catalog::pad_words(at).label.into();
             let layout = change::Layout::read(s);
             let Some(a) = change::pad_action(at) else {
-                let text = if s.menu.armed { "Press again to reset" } else { "Reset" };
+                let text = if s.menu.armed { "Aperte de novo para restaurar" } else { "Reset" };
                 return Setting { label, control: Control::Button(text.into()), tag: None, changed: layout.any_moved() };
             };
             // The buttons that do the action, as a key row shows its keys.

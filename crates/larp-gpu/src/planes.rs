@@ -34,7 +34,32 @@ cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
     float reduction;
+    uint  tonemap_mode;    // 0 off, 1 ACES, 2 Reinhard
+    float tonemap_peak;    // the curve's ceiling, in nits
 };
+// Own tone mapping on real light levels. The picture is in PQ here, so it is
+// decoded to nits, curved, and encoded back: a ceiling in nits means something
+// only on real light levels, which is why the curve lives at this point.
+float3 tonemap_curve(float3 nits, uint curve, float ceiling) {
+    if (curve == 0u) {
+        return nits;
+    }
+    // In multiples of the paper white, so the shape does not depend on how
+    // bright the panel is, then back to nits.
+    float paper = max(paper_white_nits, 1.0);
+    float3 x = max(nits, 0.0) / paper;
+    float3 t;
+    if (curve == 1u) {
+        // ACES, Narkowicz's rational fit.
+        t = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+    } else {
+        // Extended Reinhard, the ceiling as the shoulder.
+        float peak = max(ceiling / paper, 1.0);
+        t = saturate(x * (1.0 + x / (peak * peak)) / (1.0 + x));
+    }
+    return t * min(paper, max(ceiling, 1.0));
+}
+
 struct Corner {
     float4 at : SV_Position;
     float2 uv : TEXCOORD0;
@@ -58,6 +83,12 @@ float4 correct_scene(Corner c) : SV_Target {
         rgb += lift * (float3(0.0, 0.0, 1.0) - (hdr ? 0.0593 : 0.0722));
         if (lift > 0.0 || srgb_view)
             col.rgb = hdr ? nits_to_pq(rgb) : linear_to_srgb(rgb);
+    }
+    // Only the scene is curved: an overlay plane is already display space and
+    // curving it again would wash the interface out.
+    if (tonemap_mode != 0u && ((flags & 1u) != 0u) && ((flags & 2u) == 0u)) {
+        float3 nits = pq_to_nits(col.rgb);
+        col.rgb = nits_to_pq(tonemap_curve(nits, tonemap_mode, tonemap_peak));
     }
     return col;
 }
@@ -138,7 +169,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 3,
+                        Num32BitValues: 5,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -267,7 +298,7 @@ impl Layer {
         match self {
             Self::Scene => PassKind::Scene,
             Self::Overlay => PassKind::Overlay,
-            Self::Corrected(_) => PassKind::Corrected,
+            Self::Corrected(..) => PassKind::Corrected,
         }
     }
 }
@@ -275,7 +306,9 @@ impl Layer {
 pub(crate) enum Layer {
     Scene,
     Overlay,
-    Corrected(f32),
+    /// The colour filter's pass: a reduction strength in 0..=1, and the tone
+    /// curve to run on the scene (`crate::tonemap`: 0 off, 1 ACES, 2 Reinhard).
+    Corrected(f32, u8),
 }
 
 /// Records into `list`, a list of the layer's own, the draw of `plane`
@@ -340,21 +373,23 @@ fn draw(
         } else {
             0
         };
-        let reduction = if let Layer::Corrected(strength) = layer {
+        let (reduction, curve) = if let Layer::Corrected(strength, curve) = layer {
             if matches!(
                 viewed,
                 DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
             ) {
                 flags |= 4;
             }
-            strength
+            (strength, curve)
         } else {
-            0.0
+            (0.0, 0u8)
         };
         let constants = [
             crate::hdr::paper_white().to_bits(),
             flags,
             reduction.to_bits(),
+            u32::from(curve),
+            crate::tonemap::peak().to_bits(),
         ];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);

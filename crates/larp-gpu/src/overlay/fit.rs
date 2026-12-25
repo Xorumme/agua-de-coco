@@ -9,6 +9,19 @@ use larp_overlay::{Notice, Point, Size, settings::SIZE};
 const HUD_SCALE: f32 = 0.64;
 const MIN_TEXT_SCALE: f32 = 11.0 / 13.5;
 
+/// Both panels covered too much of the screen, so they are drawn at this share
+/// of the size they used to take.
+const PANEL_SHRINK: f32 = 0.70;
+
+/// `scale` shrunk by [`PANEL_SHRINK`], but never below one pixel a design unit:
+/// under that a glyph has fewer pixels than edges and the text blurs rather than
+/// shrinking. A panel already under one pixel a unit keeps its scale, so this
+/// never makes one larger.
+fn shrunk(scale: f32) -> f32 {
+    let floor = scale.min(1.0);
+    (scale * PANEL_SHRINK).max(floor).min(scale)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Fit {
     pub x: u32,
@@ -34,7 +47,7 @@ pub(super) fn settings((width, height): (u32, u32), percent: u32) -> Option<Fit>
     // transform drives glyph rasterization and inverse pointer mapping.
     let base = (width as f32 / 1600.0).min(height as f32 / 900.0);
     let margin = (12.0 * base).round() as u32;
-    let scale = (base * (percent.clamp(75, 115) as f32 / 100.0))
+    let scale = shrunk(base * (percent.clamp(75, 115) as f32 / 100.0))
         .min((width - 2 * margin) as f32 / SIZE.width)
         .min((height - 2 * margin) as f32 / SIZE.height);
     let x = (width - (SIZE.width * scale).round().max(1.0) as u32) / 2;
@@ -48,7 +61,7 @@ pub(super) fn corner((width, height): (u32, u32), size: Size, percent: u32, posi
     }
     let unit = height as f32 / 720.0;
     let inset = (11.0 * unit).round() as u32;
-    let requested = (HUD_SCALE * unit * percent as f32 / 100.0).max(MIN_TEXT_SCALE);
+    let requested = shrunk(HUD_SCALE * unit * percent as f32 / 100.0).max(MIN_TEXT_SCALE);
     let scale = requested
         .min(width.checked_sub(2 * inset)? as f32 / size.width)
         .min(height.checked_sub(2 * inset)? as f32 / size.height);
@@ -145,9 +158,9 @@ mod tests {
         });
         let graph = view.size();
         for (output, menu, hud, with_graph, banner) in [
-            ((1920, 1080), (1272, 756), (269, 114), (269, 173), (384, 86)),
-            ((2560, 1440), (1696, 1008), (358, 152), (358, 230), (512, 115)),
-            ((3840, 2160), (2544, 1512), (538, 228), (538, 346), (768, 173)),
+            ((1920, 1080), (1060, 630), (269, 114), (269, 173), (384, 86)),
+            ((2560, 1440), (1187, 706), (280, 119), (280, 180), (512, 115)),
+            ((3840, 2160), (1781, 1058), (376, 160), (376, 242), (768, 173)),
         ] {
             let pixels = |size: Size, fit: Fit| {
                 ((size.width * fit.scale).round() as u32, (size.height * fit.scale).round() as u32)
@@ -193,7 +206,7 @@ mod tests {
             for percent in [75, 100, 115] {
                 let panel = settings(output, percent).unwrap();
                 let base = (output.0 as f32 / 1600.0).min(output.1 as f32 / 900.0);
-                assert_eq!(panel.scale, base * (percent as f32 / 100.0));
+                assert_eq!(panel.scale, shrunk(base * (percent as f32 / 100.0)));
                 let w = (SIZE.width * panel.scale).round() as u32;
                 let h = (SIZE.height * panel.scale).round() as u32;
                 assert!(w + 2 * panel.x <= output.0 && w + 2 * panel.x + 1 >= output.0);
@@ -206,7 +219,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(settings((3440, 1440), 100).unwrap().scale, 1.6);
+        assert_eq!(settings((3440, 1440), 100).unwrap().scale, shrunk(1.6));
     }
 
     #[test]
@@ -216,7 +229,7 @@ mod tests {
         for percent in [75, 100, 125, 150, 200] {
             let fit = corner(output, compact, percent, PanelPosition::TopLeft).unwrap();
             assert_eq!((fit.x, fit.y), (17, 17));
-            let expected = (0.96 * percent as f32 / 100.0).max(11.0 / 13.5);
+            let expected = shrunk(0.96 * percent as f32 / 100.0).max(11.0 / 13.5);
             assert!((fit.scale - expected).abs() < 0.001);
         }
         assert!(corner((1280, 720), compact, 75, PanelPosition::TopLeft).unwrap().scale * 13.5 >= 11.0);

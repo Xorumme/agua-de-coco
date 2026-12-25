@@ -51,10 +51,10 @@ pub(super) fn facts(s: &State, key: &str) -> Vec<(String, String)> {
         return Vec::new();
     }
     let live = &s.menu.frame_gen;
-    let running = live.running.map_or_else(|| "Off".into(), |(b, rate)| format!("{} {rate}x", b.name()));
+    let running = live.running.map_or_else(|| "Desligado".into(), |(b, rate)| format!("{} {rate}x", b.name()));
     let mut ready = live.ready().map(Backend::name).collect::<Vec<_>>().join(", ");
     if ready.is_empty() {
-        ready = "None".into();
+        ready = "Nenhum".into();
     }
     vec![("Generating now".into(), running), ("Ready now".into(), ready)]
 }
