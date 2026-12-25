@@ -1498,7 +1498,6 @@ mod tests {
                 "shader/emit/bitcode/opt.rs",
                 ".unwrap_or_else(|| (wave_uniform_opt(), crate::emit::lower::host_nvidia()))",
             ),
-            ("shader/emit/bitcode/opt.rs", "crate::emit::host_is_amd(),"),
             (
                 "shader/emit/bitcode/opt/values.rs",
                 "let local_masks = crate::emit::host_is_rdna2() && hash != ACTIVATE_RAYS;",
