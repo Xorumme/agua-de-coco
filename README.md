@@ -30,9 +30,9 @@ e o histórico de mudanças da base em [`docs/VODKA-CHANGELOG.md`](docs/VODKA-CH
 | Item | Vodka | Agua de Coco |
 |---|---|---|
 | Executável | `vodka.exe` | `aguadecoco.exe` |
-| Versão | `0.9.2` | `0.1.0-rc.2` |
+| Versão | `0.9.2` | `0.1.0-rc.3` |
 | Painel (F9) | `VODKA` | `AGUA DE COCO` |
-| Menu (F10) | `VODKA 0.9.2` | `AGUA DE COCO 0.1-rc.2` |
+| Menu (F10) | `VODKA 0.9.2` | `AGUA DE COCO 0.1-rc.3` |
 | Tema | laranja `ember` | turquesa `praia` |
 
 O tema **Praia de Vice City** é o preset `praia`: mar profundo, turquesa e areia
