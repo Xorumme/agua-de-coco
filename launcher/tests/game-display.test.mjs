@@ -32,7 +32,7 @@ const display = (number, id, name, width = 2560, height = 1440) =>
   ({ id, device: String.raw`\\.\DISPLAY` + number, name, width, height, primary: number === 1, number })
 const twins = [display(1, LEFT, 'DELL U2720Q'), display(2, RIGHT, 'DELL U2720Q')]
 let redraws = 0
-connectViews({ refreshSettingsViewPreservingFocus() { redraws++ }, refreshProfileControls() {}, updateChrome() {} })
+connectViews({ refreshSettingsViewPreservingFocus() { redraws++ }, refreshProfileControls() {}, updateChrome() {}, updateQuickGraphics() {} })
 
 function setup(gameDisplay, displays, gameDisplayName = '') {
   const launch = { console: 'series-x', resolution: 'default', ultrawide: false }

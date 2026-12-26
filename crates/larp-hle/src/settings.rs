@@ -30,6 +30,7 @@ mod file;
 mod menu;
 pub(crate) use menu::cycle_overlay;
 mod panels;
+mod tex_upgrades;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -126,7 +127,17 @@ impl Opt {
             ));
             return Some(title.filter(|&v| v > 0.0).unwrap_or(1.0));
         }
-        value
+        tex_upgrades::floor(self.def.key, value, title).or(value)
+    }
+
+    /// Queues what runs already, for a value of ours that moved under it: false, and nothing queued,
+    /// when the player gave one.
+    fn asks_again(&mut self) -> bool {
+        if self.written().is_some() {
+            return false;
+        }
+        self.queued.get_or_insert(self.running);
+        true
     }
 
     /// Why the menu cannot change it in this run: raw reflections go on needing it.
@@ -135,19 +146,19 @@ impl Opt {
             return None;
         }
         if larp_gpu::rrraw::overdue() {
-            return Some("Raw reflections failed and could not be switched off. Restart the game to change this.");
+            return Some("Os Reflexos detalhados falharam e nao deu para desligar. Reinicie o jogo para mudar isto.");
         }
         let from = RAW_FROM.load(Ordering::Relaxed);
         Some(match (from & RAW_FROM_VARIABLE != 0, from & RAW_FROM_FILE != 0) {
             (true, true) => {
-                "Stays on while Raw reflections run. To change it, remove the environment variable LARP_RR_RAW, turn off \
-                 Raw reflections and restart the game."
+                "Fica ligado enquanto os Reflexos detalhados rodam. Para mudar, tire a variavel de ambiente LARP_RR_RAW, desligue \
+                 os Reflexos detalhados e reinicie o jogo."
             }
             (true, false) => {
-                "Stays on while Raw reflections run. To change it, remove the environment variable LARP_RR_RAW and restart the game."
+                "Fica ligado enquanto os Reflexos detalhados rodam. Para mudar, tire a variavel de ambiente LARP_RR_RAW e reinicie o jogo."
             }
-            (false, true) => "Stays on while Raw reflections run. To change it, turn off Raw reflections and restart the game.",
-            (false, false) => "Stays on until you restart the game. Raw reflections are off from the next start.",
+            (false, true) => "Fica ligado enquanto os Reflexos detalhados rodam. Para mudar, desligue os Reflexos detalhados e reinicie o jogo.",
+            (false, false) => "Fica ligado ate voce reiniciar o jogo. Os Reflexos detalhados saem na proxima abertura.",
         })
     }
 
@@ -627,17 +638,17 @@ fn ours(def: &Setting, value: Option<f64>) {
 fn ours_status(def: &Setting) -> String {
     if matches!(def.key, "hdr_peak_brightness" | "hdr_black_level" | "hdr_brightness" | "hdr_paper_white") {
         if !larp_gpu::hdr::hdr_active() {
-            return "No effect while HDR10 is inactive.".into();
+            return "Sem efeito enquanto o HDR10 esta desligado.".into();
         }
         if def.key == "hdr_peak_brightness"
             && let Some([_, peak, _]) = larp_gpu::hdr::display_info()
         {
-            return format!("HDR10 display peak used by the game is {peak:.0} nits.");
+            return format!("O jogo usa {peak:.0} nits como pico do monitor.");
         }
     }
     match def.target {
         Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
-            "Rain Fix unavailable. Requires the weather hook for build 1.0.2.1.".into()
+            "Correcao de chuva indisponivel. Precisa da versao 1.0.2.1 do jogo.".into()
         }
         Target::RainFix => String::new(),
         Target::Reflex => larp_gpu::reflex::status(),
@@ -668,17 +679,17 @@ fn ours_status(def: &Setting) -> String {
         Target::ColorFilter => larp_gpu::color_filter::status(),
         Target::Controller(ControllerOption::TriggerStrength) => match crate::modules::gameinput::trigger_strength_default() {
             10 => String::new(),
-            0 => "Default: the launcher's Trigger strength, off.".into(),
-            level => format!("Default: the launcher's Trigger strength, {level} here."),
+            0 => "Padrao: a Forca dos gatilhos do launcher, desligada.".into(),
+            level => format!("Padrao: a Forca dos gatilhos do launcher, {level} aqui."),
         },
         Target::Controller(ControllerOption::LightBarColor) if crate::modules::gameinput::light_bar_fixed() => {
-            "Default: the launcher's light bar color, over the police lights too.".into()
+            "Padrao: a cor da barra de luz do launcher, tambem por cima das luzes da policia.".into()
         }
         Target::StickSensitivity(_) | Target::StickCurve(_) => {
             if crate::mouselook::pad_screens_supported() {
                 String::new()
             } else {
-                "Stick response inactive on this build. Your choices are saved.".into()
+                "A curva dos analogicos nao funciona nesta versao. Suas escolhas ficam salvas.".into()
             }
         }
         Target::FirstPerson
@@ -1416,7 +1427,10 @@ pub unsafe fn applying(block: *mut u8) {
         } else {
             was
         };
-        match o.block_value(protect, o.title.or(Some(was))) {
+        // Our texture cap found back is not the title's own: that one goes back in.
+        let own = o.title.filter(|_| tex_upgrades::ours(o.def.key, was, o.title));
+        let was = own.unwrap_or(was);
+        match o.block_value(protect, o.title.or(Some(was))).or(own) {
             None => {
                 if first
                     || o.title.is_none()
@@ -1712,6 +1726,14 @@ pub unsafe fn asking(manager: usize, world_lod: *const f32) {
     if HDR_STEP.load(Ordering::Acquire) != STEP_DONE {
         // SAFETY: the caller's.
         unsafe { hdr_step(manager) };
+    }
+    if tex_upgrades::turns() {
+        let mut guard = state();
+        if let Some(o) = guard.as_mut().and_then(|s| s.opts.iter_mut().find(|o| o.def.key == tex_upgrades::KEY))
+            && o.asks_again()
+        {
+            QUEUED.store(true, Ordering::Release);
+        }
     }
     if !QUEUED.load(Ordering::Acquire) {
         return;
@@ -2457,7 +2479,9 @@ mod tests {
             ("raw_reflections = on\nray_reconstruction = on\n", None, file, true),
             ("raw_reflections = on\nray_reconstruction = on\nupscaler = dlss\n", None, file, true),
             ("raw_reflections = on\n", None, file, false),
-            ("raw_reflections = on\nray_reconstruction = on\nupscaler = fsr\n", None, file, false),
+            ("raw_reflections = on\nray_reconstruction = on\nupscaler = off\n", None, file, false),
+            // A file of before FSR was taken out: no value now, so the default, DLSS.
+            ("raw_reflections = on\nray_reconstruction = on\nupscaler = fsr\n", None, file, true),
             ("ray_reconstruction = on\nupscaler = dlss\n", None, 0, false),
             // What is no value of the variable leaves the choice to the file.
             ("ray_reconstruction = on\n", Some("arm"), 0, false),
@@ -2520,17 +2544,17 @@ mod tests {
         let held = [Target::RayReconstruction, Target::Upscaler];
         assert_eq!(when(Target::RayReconstruction), When::Now);
         assert!(held.iter().all(|&target| opt(target).held().is_none()));
-        assert!(!running() && status().contains("Needs DLSS"), "{}", status());
+        assert!(!running() && status().contains("Precisam do DLSS"), "{}", status());
         assert!(arm(ArmReport { sites: ArmReport::ALL_SITES, hooks: 0, title: TitleMode::Beer, reason: "ok" }));
-        assert!(running() && status().contains("stay on"), "{}", status());
+        assert!(running() && status().contains("ficam ligados"), "{}", status());
         for target in held {
             let why = opt(target).held().unwrap();
-            assert!(why.contains("Raw reflections run") && why.contains("LARP_RR_RAW and restart"), "it is set here: {why}");
+            assert!(why.contains("os Reflexos detalhados rodam") && why.contains("LARP_RR_RAW e reinicie"), "it is set here: {why}");
         }
         // With both the file has to change too, or the next start is the same.
         options(Path::new("settings.ini"), &file::File::parse("[picture]\nraw_reflections = on\n"));
         let why = opt(Target::Upscaler).held().unwrap();
-        assert!(why.contains("LARP_RR_RAW, turn off Raw reflections and restart"), "{why}");
+        assert!(why.contains("LARP_RR_RAW, desligue os Reflexos detalhados e reinicie"), "{why}");
         assert!(opt(Target::Sharpening).held().is_none());
         // When a change would come is told apart from that: without the hook of the frame reset the
         // upscaler waits for the next start in any run.

@@ -317,6 +317,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_WINDOW_FENCE",
     "LARP_RECORD_POOL",
     "LARP_NR_DIRECT_LEGACY",
+    "LARP_DLSS_NR_LIGHTS",
+    "LARP_TITLE_TEX_UPGRADES",
+    "LARP_STREAM_OUTPUT_DETAIL",
+    "LARP_KIND_LOOKUP_GUARD",
+    "LARP_CBUF_GUARD", "LARP_JOB_IDLE_FIRST", "LARP_CULL_AREA_F64", "LARP_PHONE_EXPOSURE", "LARP_HAIR_TILE_SHADOWS",
     // Input and prompts. Keep these exact so an unrelated new switch
     // still participates in the identity by default.
     "LARP_HIDE_PAD_CURSOR",

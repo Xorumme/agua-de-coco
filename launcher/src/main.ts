@@ -7,7 +7,7 @@ import { dropdownTarget, installDropdowns } from './dropdown'
 import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
-import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
+import { firstRunProcessChanged, runFirstRunAction, skipFinishedSetup } from './pages/first-run'
 import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
 import {
   commitCapturedKey,
@@ -25,9 +25,9 @@ import {
   ingestLogMetrics,
   resetLiveMetrics,
   updateFactsBar,
-  updateQuickGraphics,
   updateShaderDrawer,
 } from './pages/play'
+import { updateQuickGraphics } from './pages/home'
 import { refreshPlaytime, refreshSaveSources } from './pages/saves'
 import {
   selectSettingsSection,
@@ -57,7 +57,7 @@ import {
   resolveEffectiveTokens,
 } from './palette'
 import { changePath, pickPath, refreshReady, resolveCoreMismatch } from './paths'
-import { applyConsoleProfile, applyPreset, smartFrameGeneration } from './graphics-presets'
+import { applyConsoleProfile } from './graphics-presets'
 import { clearTrimUndo } from './vram-fit'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
 import { el, formatTimestamp, shaderFolderIssue } from './render'
@@ -109,7 +109,7 @@ import './theme.css'
 import './style.css'
 import './shell.css'
 import './redesign.css'
-import './brand-dawn.css'
+import './coco.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
@@ -125,7 +125,7 @@ function wireEvents(): void {
     }
 
     const button = target.closest<HTMLButtonElement>('button')
-    const row = target.closest<HTMLElement>('#settings-content .setting-row')
+    const row = target.closest<HTMLElement>(':is(#settings-content, #home-rows) .setting-row')
     if (row && !state.updateInstalling) {
       if (!row.classList.contains('focused')) showRow(row)
       if (button?.dataset.step) {
@@ -140,7 +140,7 @@ function wireEvents(): void {
     try {
       if (button.dataset.rowReset !== undefined) document.querySelector<HTMLButtonElement>('.focused .revert-btn, .focused [data-clear-path]')?.click()
       else if (button.dataset.sub) selectSub(button.dataset.sub)
-      else if (button.dataset.use) revealSetting(button.dataset.use)
+      else if (button.dataset.use) revealSetting(button.dataset.use, selectTab)
       else if (button.dataset.runnerAction) {
         await runRunnerAction(button.dataset.runnerAction)
       } else if (button.dataset.uiScale) {
@@ -199,10 +199,7 @@ function wireEvents(): void {
         const key = button.dataset.segKey
         const val = button.dataset.segValue
         if (kind === 'setting') {
-          if (state.tab === 'Play' && key === 'frame_generation') {
-            if (state.hardwarePending || state.config.linux?.pins.frame_generation) return
-            applyPreset(smartFrameGeneration(val === '2x'), t('Frame generation'))
-          } else saveSegmentedSetting(key, val)
+          saveSegmentedSetting(key, val)
           refreshSettingsViewPreservingFocus()
         } else if (key === 'console') {
           clearTrimUndo()
@@ -471,7 +468,7 @@ function wireEvents(): void {
     event => {
       state.capturedButton = null
       if (!state.capturingBind) {
-        if ((event.target as HTMLElement | null)?.closest('#settings-content .picker .step')) {
+        if ((event.target as HTMLElement | null)?.closest(':is(#settings-content, #home-rows) .picker .step')) {
           event.preventDefault()
         }
         return
@@ -588,7 +585,7 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
 }
 
 async function main(): Promise<void> {
-  // Start Dawn splash as soon as the window paints while bootstrap runs underneath.
+  // Start the splash as soon as the window paints while bootstrap runs underneath.
   startBootSplash()
   // Quick play can already be running or finishing as the UI opens.
   const deliverStartupStatus = await listenForProcessStatus(handleProcessStatus)
@@ -643,7 +640,7 @@ async function main(): Promise<void> {
   if (repair && !state.boot.notice) setNotice(repair[1], true)
   deliverStartupStatus(state.boot.startupStatus)
 
-  void refreshReady()
+  void refreshReady().then(skipFinishedSetup)
   const settings = refreshSettings()
   void refreshBindings()
   const runtimes = state.config.paths.larpExe ? refreshRuntimes(false) : undefined

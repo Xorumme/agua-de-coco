@@ -600,14 +600,16 @@ impl PreludeUploads {
 /// ahead of a submission's lists are recorded on the graphics queue, in the
 /// submission's own `ExecuteCommandLists` call ([`UploadPrelude`]). `all`:
 /// every upload but a bulk drain, where the copy queue shares the graphics
-/// queue's hardware queue ([`PreludeUploads::All`]). Off unless asked for,
-/// until a scored run and a visual check have passed with it: every upload
-/// goes to the copy queue, as before.
+/// queue's hardware queue ([`PreludeUploads::All`]), and there it is what
+/// goes unless something else is asked for (as in Tequila v0.7.0, where no
+/// submission waiting for the copy queue saved about 2 ms a frame). `0`, or
+/// a copy queue of its own: every upload goes to the copy queue.
 fn prelude_uploads_mode() -> PreludeUploads {
     static MODE: OnceLock<PreludeUploads> = OnceLock::new();
     let resolve = || {
-        let asked = prelude_uploads_setting(std::env::var("LARP_PRELUDE_UPLOADS").ok().as_deref());
-        let mode = asked.on(crate::vendor::policy().copy_queue_parallel);
+        let parallel = crate::vendor::policy().copy_queue_parallel;
+        let asked = prelude_uploads_asked(std::env::var("LARP_PRELUDE_UPLOADS").ok().as_deref(), parallel);
+        let mode = asked.on(parallel);
         if asked == PreludeUploads::All {
             tracing::info!(
                 all = mode == PreludeUploads::All,
@@ -624,6 +626,14 @@ fn prelude_uploads_mode() -> PreludeUploads {
 
 fn prelude_uploads_on() -> bool {
     prelude_uploads_mode() != PreludeUploads::Off
+}
+
+/// What goes with nothing set is the host's own ([`prelude_uploads_mode`]).
+fn prelude_uploads_asked(value: Option<&str>, copy_queue_parallel: bool) -> PreludeUploads {
+    match value.map(str::trim) {
+        None | Some("") if !copy_queue_parallel => PreludeUploads::All,
+        value => prelude_uploads_setting(value),
+    }
 }
 
 fn prelude_uploads_setting(value: Option<&str>) -> PreludeUploads {
@@ -1282,7 +1292,7 @@ mod prelude_upload_tests {
         BULK_COPY_BYTES, CopyClass, D3D12_HEAP_TYPE, D3D12_HEAP_TYPE_CUSTOM, D3D12_HEAP_TYPE_DEFAULT,
         D3D12_HEAP_TYPE_GPU_UPLOAD, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, EARLY_COPY_BYTES, PreludeList,
         PreludeUploads, UploadMark, UploadPrelude, UploadRoute, copy_stream, copy_within, prelude_takes,
-        prelude_uploads_setting, upload_route, uploads_first,
+        prelude_uploads_asked, prelude_uploads_setting, upload_route, uploads_first,
     };
     use std::cell::Cell;
 
@@ -1513,7 +1523,20 @@ mod prelude_upload_tests {
     }
 
     #[test]
-    fn larp_prelude_uploads_is_opt_in_and_off_keeps_the_copy_queue() {
+    fn larp_prelude_uploads_unset_is_all_only_beside_no_copy_queue_of_its_own() {
+        for value in [None, Some(""), Some(" ")] {
+            assert_eq!(prelude_uploads_asked(value, false), ALL);
+            assert_eq!(prelude_uploads_asked(value, true), PreludeUploads::Off);
+        }
+        for parallel in [false, true] {
+            assert_eq!(prelude_uploads_asked(Some("0"), parallel), PreludeUploads::Off);
+            assert_eq!(prelude_uploads_asked(Some("1"), parallel), PLAIN);
+            assert_eq!(prelude_uploads_asked(Some("all"), parallel), ALL);
+        }
+    }
+
+    #[test]
+    fn larp_prelude_uploads_off_keeps_the_copy_queue() {
         for value in [
             None, Some(""), Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("no"), Some("2"),
             Some("al"), Some("all1"), Some("everything"),
@@ -23415,7 +23438,7 @@ impl Host {
                 CHECK_RTSS.call_once(|| {
                     if GetModuleHandleW(w!("RTSSHooks64.dll")).is_ok() {
                         tracing::warn!(
-                            "RTSSHooks64.dll is loaded with DLSS Frame Generation. If the game crashes, close RTSS or set Application detection level to None for vodka.exe and restart the game."
+                            "RTSSHooks64.dll is loaded with DLSS Frame Generation. If the game crashes, close RTSS or set Application detection level to None for aguadecoco.exe and restart the game."
                         );
                     }
                 });

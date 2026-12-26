@@ -46,7 +46,7 @@ pub fn find_saves(
     // contact another machine.
     let found = own_candidates(configs, launcher)
         .into_iter()
-        .map(|dir| (dir, "Another VODKA folder".to_owned()))
+        .map(|dir| (dir, "Another Agua de Coco folder".to_owned()))
         .chain(crate::platform::save_candidates());
     candidates.extend(found.filter(|(dir, _)| fixed_drive(dir)));
     collect_sources(current, candidates, extra)
@@ -100,6 +100,7 @@ fn releases(dir: &Path) -> Vec<PathBuf> {
             name.contains("vodka")
                 || name.contains("larp")
                 || dir.join("launcher-config.json").is_file()
+                || dir.join("aguadecoco.exe").is_file()
                 || dir.join("vodka.exe").is_file()
         })
         .map(|(_, dir)| dir)

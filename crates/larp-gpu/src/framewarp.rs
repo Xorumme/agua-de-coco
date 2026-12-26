@@ -462,19 +462,19 @@ impl OverlayStats {
     /// The F10 status line.
     fn status(&self) -> String {
         match self.state {
-            WarpState::MissingDll => "nvngx_latewarp.dll missing (Launcher -> Get Runtimes or copy to dlss/)".to_owned(),
-            WarpState::NgxFailed => "NVIDIA Reflex 2 unavailable: NGX feature 15 failed (see log)".to_owned(),
+            WarpState::MissingDll => "Falta o nvngx_latewarp.dll (launcher > Sistema, ou copie em dlss)".to_owned(),
+            WarpState::NgxFailed => "Reflex 2 indisponivel: NGX feature 15 failed (veja o log)".to_owned(),
             WarpState::BlockedByFg if !self.with_fg => {
-                "Paused: frame generation is on and LARP_FRAME_WARP_WITH_FG=0".to_owned()
+                "Pausado: geracao de quadros ligada e LARP_FRAME_WARP_WITH_FG=0".to_owned()
             }
-            WarpState::BlockedByFg => "Paused: FSR/XeSS frame generation (use DLSS or turn it off)".to_owned(),
-            WarpState::FieldRefused => "Paused: DLSS-G refused the distortion field (until resize)".to_owned(),
-            WarpState::Stretched => "Paused: picture stretched to the window".to_owned(),
-            WarpState::NoUiPlane => "Paused: no separate UI plane (HUD is part of the scene)".to_owned(),
-            WarpState::CalibratingMouse => "NVIDIA Reflex 2 (calibrating mouse...)".to_owned(),
-            WarpState::Ready => "NVIDIA Reflex 2 ready (warps while the camera turns)".to_owned(),
+            WarpState::BlockedByFg => "Pausado: geracao de quadros FSR/XeSS (use o DLSS ou desligue)".to_owned(),
+            WarpState::FieldRefused => "Pausado: o DLSS-G recusou a distorcao (ate mudar o tamanho)".to_owned(),
+            WarpState::Stretched => "Pausado: a imagem esta esticada na janela".to_owned(),
+            WarpState::NoUiPlane => "Pausado: o HUD faz parte da cena, sem camada propria".to_owned(),
+            WarpState::CalibratingMouse => "NVIDIA Reflex 2 (calibrando o mouse...)".to_owned(),
+            WarpState::Ready => "NVIDIA Reflex 2 pronto (age quando a camera gira)".to_owned(),
             WarpState::Active if self.gpu_us > 0 => format!(
-                "NVIDIA Reflex 2 (NGX) | {} us GPU | input age {:.1} ms | {:.2} deg",
+                "NVIDIA Reflex 2 (NGX) | {} us GPU | comando ha {:.1} ms | {:.2} graus",
                 self.gpu_us, self.age_ms, self.warp_deg
             ),
             WarpState::Active => "NVIDIA Reflex 2 (NGX)".to_owned(),
@@ -2547,15 +2547,15 @@ mod tests {
             assert!(!text.contains("calibrating"), "{state:?}: {text}");
             assert!(!text.is_empty(), "{state:?}");
         }
-        assert!(stats(WarpState::CalibratingMouse).status().contains("calibrating mouse"));
+        assert!(stats(WarpState::CalibratingMouse).status().contains("calibrando o mouse"));
         assert!(stats(WarpState::MissingDll).status().contains("nvngx_latewarp.dll"));
         assert!(stats(WarpState::NgxFailed).status().contains("NGX feature 15 failed"));
         assert!(stats(WarpState::BlockedByFg).status().contains("FSR/XeSS"));
-        assert_eq!(stats(WarpState::NoUiPlane).status(), "Paused: no separate UI plane (HUD is part of the scene)");
+        assert_eq!(stats(WarpState::NoUiPlane).status(), "Pausado: o HUD faz parte da cena, sem camada propria");
         let env_off = OverlayStats { with_fg: false, ..stats(WarpState::BlockedByFg) };
         assert!(env_off.status().contains("LARP_FRAME_WARP_WITH_FG=0"));
         let ready_after_warp = OverlayStats { gpu_us: 120, age_ms: 9.5, warp_deg: 0.4, ..stats(WarpState::Ready) };
-        assert!(ready_after_warp.status().contains("ready"));
+        assert!(ready_after_warp.status().contains("pronto"));
         let warped = OverlayStats { state: WarpState::Active, ..ready_after_warp };
         assert!(warped.status().contains("120 us GPU"));
         // The F10 status row is 74 columns wide.

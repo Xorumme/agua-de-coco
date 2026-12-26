@@ -333,13 +333,16 @@ pub fn run(
     larp_hle::settings::load(settings);
     larp_gpu::windowplace::remember_in(larp_hle::runtime::title().window_file());
     larp_loader::report_crashes();
-    if std::env::var_os("LARP_PARACHUTE_GUARD").is_some_and(|value| value == "1") {
-        if larp_loader::enable_parachute_guard(&hash, image.base()) {
-            tracing::info!("parachute mission guard enabled");
-        } else {
-            tracing::warn!("parachute mission guard unavailable for this title image");
-        }
+    // Both on unless 0: without them the title crashes for certain where they step in.
+    if std::env::var("LARP_PARACHUTE_GUARD").is_ok_and(|value| value.trim() == "0") {
+        tracing::info!("parachute mission guard off");
+    } else if larp_loader::enable_parachute_guard(&hash, image.base()) {
+        tracing::info!("parachute mission guard enabled");
+    } else {
+        tracing::warn!("parachute mission guard unavailable for this title image");
     }
+    // SAFETY: `image` is the mapped title of this hash, and none of its code runs yet.
+    unsafe { larp_loader::kind_lookup_guard_unless_off(&hash, image.base()) };
     // On unless 0. The handler only counts; the stall observer's thread asks for what to log.
     if std::env::var("LARP_SCRIPT_GUARD").is_ok_and(|value| value.trim() == "0") {
         tracing::info!("script guard off");
@@ -410,6 +413,8 @@ pub fn run(
     crate::hooks::turn_limit(&hash, image.base());
     // SAFETY: this image is mapped for the original hash, before any title thread starts.
     unsafe { crate::batch_contexts::install(&hash, image.base()) };
+    // SAFETY: as above.
+    unsafe { crate::title_fixes::install(&hash, image.base(), image.info().size_of_image as usize) };
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
     // SAFETY: this image is mapped for the original hash, before any title thread starts.

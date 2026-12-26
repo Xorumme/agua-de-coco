@@ -228,11 +228,11 @@ pub(crate) fn lighting() -> Lighting {
 
 fn lighting_status(off: bool, failed: bool, requested: Option<std::time::Duration>, recorded: bool) -> Lighting {
     if off {
-        Lighting::Warning("Ray tracing is turned off")
+        Lighting::Warning("O ray tracing esta desligado")
     } else if recorded {
         Lighting::Healthy
     } else if failed || requested.is_some_and(|age| age >= std::time::Duration::from_secs(5)) {
-        Lighting::Warning("Ray tracing has not started")
+        Lighting::Warning("O ray tracing nao comecou")
     } else {
         Lighting::Pending
     }
@@ -246,9 +246,9 @@ fn lighting_needs_setup_failure_or_unanswered_work() {
     assert_eq!(lighting_status(false, false, None, false), Lighting::Pending);
     assert_eq!(lighting_status(false, false, early, false), Lighting::Pending);
     assert_eq!(lighting_status(false, false, late, true), Lighting::Healthy);
-    assert_eq!(lighting_status(true, false, None, false), Lighting::Warning("Ray tracing is turned off"));
+    assert_eq!(lighting_status(true, false, None, false), Lighting::Warning("O ray tracing esta desligado"));
     for (failed, request) in [(true, None), (false, late)] {
-        assert_eq!(lighting_status(false, failed, request, false), Lighting::Warning("Ray tracing has not started"));
+        assert_eq!(lighting_status(false, failed, request, false), Lighting::Warning("O ray tracing nao comecou"));
     }
 }
 

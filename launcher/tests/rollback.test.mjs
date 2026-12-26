@@ -7,13 +7,13 @@ import { launcherScript, statements } from './launcher-source.mjs'
 
 // Run the actual event handlers without booting Tauri, making network calls,
 // opening native dialogs, or starting a process. Replace only their host APIs.
-const names = ['drawUpdateUi', 'showCheckResult', 'releaseSummary', 'showUpdate', 'dismissUpdate', 'guardRepeat', 'updateBusy', 'showPreviousVersions', 'installUpdate', 'isBusyProcess', 'checkForUpdates', 'updateLocksClose',
+const names = ['drawUpdateUi', 'showCheckResult', 'releaseSummary', 'showUpdate', 'dismissUpdate', 'guardRepeat', 'updateBusy', 'showPreviousVersions', 'installUpdate', 'isBusyProcess', 'checkForUpdates', 'updateLocksClose', 'updateChannel',
   'setUpdateEditingLocked', 'pickPath', 'changePath', 'savePath', 'flushPendingWrites', 'saveConfig', 'reportSaveFailure']
 const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
 assert.equal(handlers.length, names.length)
-const script = new Script(launcherScript("const laterKey = 'vodka.updateLater'\n" + handlers.map(node => node.getText()).join('\n')), { filename: 'launcher:updater' })
+const script = new Script(launcherScript("const laterKey = 'vodka.updateLater'\nconst channelKey = 'coco.updateChannel'\n" + handlers.map(node => node.getText()).join('\n')), { filename: 'launcher:updater' })
 const releases = [{ latestVersion: '0.6.2', assetSize: 123 }, { latestVersion: '0.5.5' }]
-const core = 'F:\\fixture\\vodka.exe'
+const core = 'F:\\fixture\\aguadecoco.exe'
 
 function fixture(renderMenu = false) {
   const requests = [], notices = []

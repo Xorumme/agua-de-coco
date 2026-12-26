@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Agua de Coco",
-  "version": "0.1.0-rc.1",
-  "identifier": "app.skuza.vodka",
+  "version": "0.1.0-rc.5",
+  "identifier": "br.aguadecoco.launcher",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -15,8 +15,8 @@
       "create": false,
       "title": "Agua de Coco",
       "decorations": false,
-      "width": 1040,
-      "height": 700,
+      "width": 1240,
+      "height": 800,
       "minWidth": 820,
       "minHeight": 560,
       "backgroundColor": "#05161a"

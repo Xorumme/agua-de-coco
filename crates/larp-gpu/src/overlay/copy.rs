@@ -294,7 +294,9 @@ mod tests {
     fn only_overlapping_huds_hide_behind_settings() {
         use crate::overlay::fit;
         use larp_overlay::{PerfView, Size, settings::SIZE};
-        let screen = (2560, 1440);
+        // At this size neither panel is drawn smaller (`fit::shrunk`), so the
+        // large ones still meet. The shrunk ones do not: see the end.
+        let screen = (1280, 720);
         let raster = |size: Size, fit: Fit| {
             prepared(fit, (size.width * fit.scale).round() as u32, (size.height * fit.scale).round() as u32)
         };
@@ -311,7 +313,11 @@ mod tests {
             let hud = |size, zoom| raster(size, fit::corner(screen, size, zoom, position).unwrap());
             assert!(hud(full, 100).intersects(&large));
             assert!(!hud(full, 100).intersects(&small));
-            assert!(!hud(compact, 75).intersects(&large));
+            let screen = (3840, 2160);
+            let large = raster(SIZE, fit::settings(screen, 115).unwrap());
+            for (size, zoom) in [(full, 100), (compact, 75)] {
+                assert!(!raster(size, fit::corner(screen, size, zoom, position).unwrap()).intersects(&large));
+            }
         }
         assert_eq!(PLACES.last(), Some(&Place::Middle));
     }

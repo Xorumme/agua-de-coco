@@ -1,5 +1,5 @@
 import { renderRunnerSetup, requiredSetupFailure, runnerBlocked } from '../runner-settings'
-import type { ImportResult } from '../api/saves'
+import { currentSaves, type ImportResult } from '../api/saves'
 import { backendText } from '../backend-text'
 import { icons } from '../controls'
 import { renderNoticeActions, setNotice } from '../feedback'
@@ -37,7 +37,7 @@ export function firstRunReady(): boolean {
 }
 
 export function firstRunSubtitle(): string {
-  return t('VODKA finds most things on its own.')
+  return t('Agua de Coco finds most things on its own.')
 }
 
 export function firstRunPlayHint(): string {
@@ -105,12 +105,12 @@ function pathStep(key: SetupPath, current: boolean): string {
   const fixed = !game && facts && !facts.pickers.some(([id]) => id === key)
   const file = game && facts?.pickers.some(([id, type]) => id === key && type === 'fileOrDirectory')
   const path = (game && state.config.linux?.gameFile) || state.config.paths[key]
-  const title = file ? t('Choose your game folder or file') : game ? t('Choose your game folder') : done ? t('VODKA core found') : t('VODKA core')
+  const title = file ? t('Choose your game folder or file') : game ? t('Choose your game folder') : done ? t('Agua de Coco core found') : t('Agua de Coco core')
   const error = pathError?.key === key ? pathError.message : check.state === 'error' ? check.detail : ''
   const detail = done
     ? `<small><bdi dir="ltr" class="save-path">${esc(path)}</bdi>${check.version ? ' · ' + tx('Version {0}', check.version) : ''}</small>`
     : checking ? `<small>${tx('Checking…')}</small>`
-    : error ? '' : `<small>${file ? tx('Choose the game executable or its folder') : game ? tx('Select the folder where the game is installed.') : tx('Choose the VODKA core from your installation.')}</small>`
+    : error ? '' : `<small>${file ? tx('Choose the game executable or its folder') : game ? tx('Select the folder where the game is installed.') : tx('Choose the Agua de Coco core from your installation.')}</small>`
   if (fixed && !done) {
     return step(2, current ? 'now' : 'later', title, checking ? detail : errorLine(error || t('Check the bundled core and extract the complete archive.')),
       facts.runtimeDir && !checking ? `<button type="button" class="btn sm" data-runner-action="repair"${runnerBlocked() ? ' disabled' : ''}>${tx('Use bundled core')}</button>` : '')
@@ -221,7 +221,7 @@ function pcNote(): string {
 
 export function renderFirstRunSetup(): string {
   return `<section class="onboarding-card guided-setup" aria-labelledby="setup-title">
-    <div class="page-head"><div><h1 id="setup-title">${tx('Set up VODKA')}</h1><p>${esc(firstRunSubtitle())}</p></div></div>
+    <div class="page-head"><div><h1 id="setup-title">${tx('Set up Agua de Coco')}</h1><p>${esc(firstRunSubtitle())}</p></div></div>
     <ol class="setup-steps">
       ${pathStep('gameDir', true)}
       ${pathStep('larpExe', state.pathStates.gameDir.state === 'ok')}
@@ -242,13 +242,20 @@ async function finishSetup(): Promise<void> {
     if (state.boot.firstRun) await saveConfig()
     state.firstRunPending = false
     saves = undefined
-    redrawSetup('topbar-launch')
+    redrawSetup('hero-play')
   } catch {
     // The save queue shows the error. Leave Finish available to retry.
   } finally {
     finishing = false
     views.updateChrome()
   }
+}
+
+/** The guide only helps when something is missing. A folder that already runs goes straight to Home. */
+export async function skipFinishedSetup(): Promise<void> {
+  if (!state.firstRunPending || !firstRunReady()) return
+  const current = await currentSaves(state.config.paths.dataDir).catch(() => undefined)
+  if (current?.slots) await finishSetup()
 }
 
 export function firstRunProcessChanged(): void {

@@ -33,17 +33,35 @@ function fixture(overrides = {}) {
     ...overrides,
   }, '({ page, renderBenchmark, renderDetail, manageRun, refresh, start })')
   api.page.history = { ...idle }
+  if (!overrides.reference) Object.assign(api.page, { variants: [], current: true })
   return { ...api, calls }
 }
 
 test('Benchmark variants show all output groups and keep the selected size', () => {
   const { page, renderBenchmark } = fixture({ hardware: { displayWidth: 5120, displayHeight: 1440 } })
-  page.variants.push({ resolution: '2160x1440', profile: 'current', upscaler: 'current', upscalerMode: 'current', textureDetail: 'current' })
+  page.variants.push({ resolution: '2160x1440', profile: 'current', upscaler: 'current', upscalerMode: 'current', neuralRendering: 'current', hdr: 'current', textureDetail: 'current' })
   const select = renderBenchmark().match(/data-bench-field="resolution"[^>]*>([\s\S]*?)<\/select>/)[1]
   assert.equal(select.match(/<optgroup/g).length, 6)
   assert.equal(select.match(/<option /g).length, 25)
   assert.match(select, /value="current">Current<\/option><optgroup label="32:9">/)
   assert.match(select, /value="2160x1440" selected/)
+})
+
+test('The default series is 4K DLSS Quality in HDR, with DLSS 5 and without it', async () => {
+  let request
+  const { page, renderBenchmark, start } = fixture({ reference: true, startBenchmark: async (_, sent) => { request = sent } })
+  assert.match(renderBenchmark(), /3840x2160 · Series X · dlss · quality · DLSS 5: on · HDR: on/i)
+  await start()
+  assert.equal(request.current, false)
+  assert.equal(request.warmup, false)
+  assert.deepEqual([...request.variants].map(v => [v.resolution, v.upscaler, v.upscalerMode, v.hdr, v.neuralRendering]), [
+    ['3840x2160', 'dlss', 'quality', 'on', 'on'],
+    ['3840x2160', 'dlss', 'quality', 'on', 'off'],
+  ])
+  page.variants = []
+  assert.match(renderBenchmark(), /data-bench-start disabled/)
+  page.current = true
+  assert.doesNotMatch(renderBenchmark(), /data-bench-start disabled/)
 })
 
 test('Benchmark explains the initial download and distinguishes it from running and stopping', () => {
@@ -67,7 +85,7 @@ test('A populated cache unlocks a restarted launcher and profile changes only ad
   await refresh()
   assert.doesNotMatch(renderBenchmark(), /data-bench-start disabled/)
   assert.match(renderBenchmark(), /Frame generation is always off/)
-  const variant = { profile: 'series-x', resolution: 'current', upscaler: 'current', upscalerMode: 'current', textureDetail: 'current' }
+  const variant = { profile: 'series-x', resolution: 'current', upscaler: 'current', upscalerMode: 'current', neuralRendering: 'current', hdr: 'current', textureDetail: 'current' }
   page.variants.push(variant)
   assert.doesNotMatch(renderBenchmark(), /different console profile/)
   variant.profile = 'series-s'

@@ -73,80 +73,80 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
     use Field::*;
     match id {
         Id::AimSensitivity => (
-            "Aim sensitivity",
-            "The [ and ] keys also change this while you play.",
+            "Sensibilidade da mira",
+            "As teclas [ e ] tambem mudam isto durante o jogo.",
             Slider {
                 steps: AIM_SENS_STEPS, decimals: 4, default: 0.0015,
                 get: mnk::aim_sensitivity, set: mnk::set_aim_sensitivity,
             },
         ),
         Id::StickSensitivity => (
-            "Weapon wheel sensitivity",
-            "Mouse speed in the weapon wheel and while the mouse moves the right stick.",
+            "Sensibilidade da roda de armas",
+            "Velocidade do mouse na roda de armas e enquanto ele move o analogico direito.",
             Slider {
                 steps: STICK_SENS_STEPS, decimals: 3, default: 0.135,
                 get: mnk::stick_sensitivity, set: mnk::set_stick_sensitivity,
             },
         ),
         Id::InvertY => (
-            "Invert Y axis",
-            "Moving the mouse up looks down.",
+            "Inverter eixo Y",
+            "Mover o mouse para cima olha para baixo.",
             Switch { default: false, get: mnk::invert_y, set: mnk::set_invert_y },
         ),
         Id::WheelWeaponSwitch => (
-            "Scroll wheel switches weapons",
-            "Also changes items inside the weapon wheel. Requires Extra PC keys.",
+            "Rolagem do mouse troca de arma",
+            "Tambem troca itens dentro da roda de armas. Precisa de Teclas extras de PC.",
             Switch { default: true, get: mnk::wheel_weapon_switch_enabled, set: mnk::set_wheel_weapon_switch_enabled },
         ),
         Id::SprintMode => (
-            "Sprint input",
-            "How the optional Auto-sprint key works while you move. Match your controller layout in the game.",
+            "Modo da corrida automatica",
+            "Como a tecla opcional Corrida automatica age enquanto voce anda. Use o mesmo layout de controle do jogo.",
             Stepper {
-                names: &["Tap", "Hold A", "Click", "Hold"],
+                names: &["Toques", "Segurar A", "Clique", "Segurar"],
                 default: mnk::SprintMode::default() as usize,
                 get: || mnk::sprint_mode() as usize,
                 set: |i| mnk::set_sprint_mode(mnk::SprintMode::ALL[i]),
             },
         ),
         Id::NativeActions => (
-            "Extra PC keys",
-            "Separate keys for actions that share one controller button, such as headlights, diving and quick throw.",
+            "Teclas extras de PC",
+            "Teclas separadas para acoes que dividem um botao do controle, como farois, mergulho e arremesso rapido.",
             Switch { default: true, get: mnk::native_actions_enabled, set: mnk::set_native_actions_enabled },
         ),
         Id::AircraftBumperYaw => (
-            "Aircraft bumper yaw",
-            "Classic PC flight layout. Xbox LB/RB or DualSense L1/R1 yaw. Hold X or Square for the weapon wheel. A or Cross fires and confirms. Controller remapping requires Extra PC keys.",
+            "Giro da aeronave no L1/R1",
+            "Voo classico de PC. LB/RB ou L1/R1 giram o nariz. Segure X ou Quadrado para a roda de armas. A ou Cruz atira e confirma. Trocar botoes do controle precisa de Teclas extras de PC.",
             Switch { default: false, get: mnk::aircraft_bumper_yaw_enabled, set: mnk::set_aircraft_bumper_yaw_enabled },
         ),
         Id::AircraftTenkeyless => (
-            "Aircraft tenkeyless",
-            "With Aircraft bumper yaw on, use keyboard look keys for pitch and roll (I/K and J/L by default).",
+            "Voo sem teclado numerico",
+            "Com o Giro da aeronave no L1/R1 ligado, as teclas de olhar inclinam e rolam a aeronave (I/K e J/L por padrao).",
             Switch { default: false, get: mnk::aircraft_tenkeyless_enabled, set: mnk::set_aircraft_tenkeyless_enabled },
         ),
         Id::AutoPadLayout => (
             "Igualar ao layout do controle",
-            "Keeps on-foot controls in step with the controller layout chosen in the game.",
+            "Mantem os comandos a pe iguais ao layout de controle escolhido no jogo.",
             Switch { default: true, get: mnk::auto_pad_layout_enabled, set: mnk::set_auto_pad_layout },
         ),
         Id::PromptStyle => (
             "Icones dos botoes",
-            "Which button icons the game shows.",
+            "Quais icones de botao o jogo mostra.",
             Stepper {
-                names: &["Auto", "Keys", "Xbox", "PlayStation"],
+                names: &["Automatico", "Teclas", "Xbox", "PlayStation"],
                 default: mnk::PromptMode::default() as usize,
                 get: || mnk::prompt_mode() as usize,
                 set: |i| mnk::set_prompt_mode(mnk::PromptMode::ALL[i]),
             },
         ),
         Id::KeyboardDriving => (
-            "Keyboard vehicle controls",
-            "PC-style controls for driving and flying. Press F5 to temporarily use on-foot controls.",
+            "Dirigir pelo teclado",
+            "Comandos de PC para dirigir e voar. Aperte F5 para usar por um tempo os comandos a pe.",
             Switch { default: true, get: mnk::keyboard_driving_setting, set: mnk::set_keyboard_driving },
         ),
         Id::VehicleAutoCenter => (
-            "Camera auto-center",
-            "When the vehicle camera moves back behind you. Auto waits 1.5 seconds after you move the mouse. \
-             Once active, press F8 to switch modes.",
+            "Centralizar camera no veiculo",
+            "Quando a camera volta para tras do veiculo. Automatico espera 1,5 segundo depois que voce mexe o mouse. \
+             Com isto ativo, F8 troca o modo.",
             Stepper {
                 names: &["Desligado", "Automatico", "Original"],
                 default: AutoCenterMode::default() as usize,
@@ -155,9 +155,9 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
             },
         ),
         Id::GasRamp => (
-            "Gas ramp",
-            "How long W takes to reach full gas while driving, like an analog trigger. A quick tap stays light. \
-             Off gives full gas at once.",
+            "Rampa do acelerador",
+            "Quanto tempo o W leva para acelerar tudo, como um gatilho analogico. Um toque rapido fica leve. \
+             Desligado acelera tudo na hora.",
             Stepper {
                 names: &["Desligado", "300 ms", "500 ms", "700 ms (recomendado)", "1000 ms", "1500 ms"],
                 default: 0,
@@ -167,12 +167,12 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
         ),
         Id::Bind(i) => {
             let meta = mnk::CONTROLS.get(i);
-            let (label, about) = meta.map_or(("Tecla", "This action is unavailable."), binding_words);
+            let (label, about) = meta.map_or(("Tecla", "Esta acao nao esta disponivel."), binding_words);
             (label, about, Key(meta))
         }
         Id::ResetDefaults => (
             "Restaurar mouse e teclado",
-            "Restores every mouse and keyboard setting and every key binding.",
+            "Restaura todos os ajustes de mouse e teclado e todas as teclas.",
             Reset,
         ),
     }
@@ -180,51 +180,51 @@ fn entry(id: Id) -> (&'static str, &'static str, Field) {
 
 fn binding_words(meta: &mnk::ControlMeta) -> (&'static str, &'static str) {
     macro_rules! help {
-        ($($about:literal)?) => { concat!($($about, " ",)? "Click the key, then press the new one. Esc cancels.") };
+        ($($about:literal)?) => { concat!($($about, " ",)? "Clique na tecla e depois aperte a nova. Esc cancela.") };
     }
     match meta.key {
-        "MoveUp" => ("Move forward", help!("Also accelerates with keyboard vehicle controls.")),
-        "MoveDown" => ("Move backward", help!("Also brakes with keyboard vehicle controls.")),
-        "MoveLeft" => ("Move left", help!("Also steers.")),
-        "MoveRight" => ("Move right", help!("Also steers.")),
-        "Sprint" => ("Auto-sprint", help!("Hold while moving to use the selected sprint input.")),
-        "A" => ("Sprint / Confirm", help!()),
-        "X" => ("Jump / Climb", help!()),
-        "LS" => ("Crouch", help!()),
-        "RS" => ("Look behind", help!()),
-        "Dive" => ("Dive underwater", help!("Requires Extra PC keys.")),
-        "RT" => ("Fire", help!()),
-        "LT" => ("Aim", help!()),
-        "B" => ("Reload / Cancel", help!()),
-        "LB" => ("Weapon wheel", help!("Hold it, then pick with the mouse.")),
-        "RB" => ("Take cover", help!("Also fires from a car.")),
-        "QuickThrow" => ("Quick throw / Detonate", help!("Requires Extra PC keys.")),
-        "SwitchShoulder" => ("Switch shoulder", help!("While aiming on foot. Requires Extra PC keys.")),
-        "Focus" => ("Special ability", help!("Press both sticks at once with one key.")),
-        "Y" => ("Enter / Exit vehicle", help!()),
-        "Handbrake" => ("Handbrake", help!("For land vehicles with keyboard vehicle controls.")),
-        "Horn" => ("Horn", help!()),
-        "Headlights" => ("Headlights", help!("Requires Extra PC keys.")),
-        "VehicleAim" => ("Mirar do veiculo", help!("Requires Extra PC keys.")),
-        "AircraftYawLeft" => ("Turn left", help!()),
-        "AircraftYawRight" => ("Turn right", help!()),
-        "AircraftPitchForward" => ("Pitch forward", help!("Lower the nose. Bind both pitch directions to use them.")),
-        "AircraftPitchBack" => ("Pitch back", help!("Raise the nose. Bind both pitch directions to use them.")),
-        "AircraftGear" => ("Landing gear", help!("Takes priority over quick throw while flying.")),
-        "AircraftRollLeft" => ("Aircraft roll left", help!("Bind both directions to replace the shared movement axis while piloting.")),
-        "AircraftRollRight" => ("Aircraft roll right", help!("Bind both directions to replace the shared movement axis while piloting.")),
-        "AircraftFire" => ("Aircraft fire override", help!("Fires while piloting independently of the yaw keys.")),
-        "DpadRight" => ("Interact", help!()),
-        "DpadUp" => ("Phone", help!()),
-        "DpadLeft" => ("D-pad left", help!("Also moves left in menus.")),
-        "View" => ("Map", help!()),
-        "Menu" => ("Pause menu", help!()),
-        "DpadDown" => ("Quick navigation", help!("Hold it and press the Jump / Climb key to change the camera.")),
-        "RightStickMouse" => ("Mouse as right stick", help!("Hold to move the right stick with the mouse.")),
-        "LookUp" => ("Right stick up", help!()),
-        "LookDown" => ("Right stick down", help!()),
-        "LookLeft" => ("Right stick left", help!()),
-        "LookRight" => ("Right stick right", help!()),
+        "MoveUp" => ("Andar para a frente", help!("Tambem acelera ao dirigir pelo teclado.")),
+        "MoveDown" => ("Andar para tras", help!("Tambem freia ao dirigir pelo teclado.")),
+        "MoveLeft" => ("Andar para a esquerda", help!("Tambem vira o volante.")),
+        "MoveRight" => ("Andar para a direita", help!("Tambem vira o volante.")),
+        "Sprint" => ("Corrida automatica", help!("Segure andando para correr no modo escolhido.")),
+        "A" => ("Correr / Confirmar", help!()),
+        "X" => ("Pular / Escalar", help!()),
+        "LS" => ("Agachar", help!()),
+        "RS" => ("Olhar para tras", help!()),
+        "Dive" => ("Mergulhar", help!("Precisa de Teclas extras de PC.")),
+        "RT" => ("Atirar", help!()),
+        "LT" => ("Mirar", help!()),
+        "B" => ("Recarregar / Cancelar", help!()),
+        "LB" => ("Roda de armas", help!("Segure e escolha com o mouse.")),
+        "RB" => ("Proteger-se", help!("Tambem atira do carro.")),
+        "QuickThrow" => ("Arremesso rapido / Detonar", help!("Precisa de Teclas extras de PC.")),
+        "SwitchShoulder" => ("Trocar de ombro", help!("Ao mirar a pe. Precisa de Teclas extras de PC.")),
+        "Focus" => ("Habilidade especial", help!("Aperta os dois analogicos de uma vez com uma tecla.")),
+        "Y" => ("Entrar / Sair do veiculo", help!()),
+        "Handbrake" => ("Freio de mao", help!("Em veiculos terrestres, ao dirigir pelo teclado.")),
+        "Horn" => ("Buzina", help!()),
+        "Headlights" => ("Farois", help!("Precisa de Teclas extras de PC.")),
+        "VehicleAim" => ("Mirar do veiculo", help!("Precisa de Teclas extras de PC.")),
+        "AircraftYawLeft" => ("Girar para a esquerda", help!()),
+        "AircraftYawRight" => ("Girar para a direita", help!()),
+        "AircraftPitchForward" => ("Inclinar para a frente", help!("Abaixa o nariz. Defina as duas direcoes para funcionar.")),
+        "AircraftPitchBack" => ("Inclinar para tras", help!("Levanta o nariz. Defina as duas direcoes para funcionar.")),
+        "AircraftGear" => ("Trem de pouso", help!("Voando, vem antes do arremesso rapido.")),
+        "AircraftRollLeft" => ("Rolar para a esquerda", help!("Defina as duas direcoes para trocar o eixo comum de movimento ao pilotar.")),
+        "AircraftRollRight" => ("Rolar para a direita", help!("Defina as duas direcoes para trocar o eixo comum de movimento ao pilotar.")),
+        "AircraftFire" => ("Atirar da aeronave", help!("Atira ao pilotar, sem depender das teclas de giro.")),
+        "DpadRight" => ("Interagir", help!()),
+        "DpadUp" => ("Telefone", help!()),
+        "DpadLeft" => ("Direcional esquerdo", help!("Tambem vai para a esquerda nos menus.")),
+        "View" => ("Mapa", help!()),
+        "Menu" => ("Menu de pausa", help!()),
+        "DpadDown" => ("Navegacao rapida", help!("Segure e aperte a tecla de Pular / Escalar para trocar a camera.")),
+        "RightStickMouse" => ("Mouse como analogico direito", help!("Segure para mover o analogico direito com o mouse.")),
+        "LookUp" => ("Analogico direito: cima", help!()),
+        "LookDown" => ("Analogico direito: baixo", help!()),
+        "LookLeft" => ("Analogico direito: esquerda", help!()),
+        "LookRight" => ("Analogico direito: direita", help!()),
         _ => (meta.label, meta.about),
     }
 }
@@ -290,12 +290,17 @@ pub(super) fn control(id: Id, shown: Option<usize>, listening: bool) -> Control 
             let text = if listening {
                 "Aperte uma tecla".to_owned()
             } else {
-                meta.map_or_else(String::new, |m| mnk::format_binding(m.key))
+                meta.map_or_else(String::new, |m| shown_key(mnk::format_binding(m.key)))
             };
             Control::Key { text, listening }
         }
-        Field::Reset => Control::Button("Reset".to_owned()),
+        Field::Reset => Control::Button("Restaurar".to_owned()),
     }
+}
+
+/// A key as the player reads it: the engine's own word for none is English.
+fn shown_key(text: String) -> String {
+    if text == "(unbound)" { "(nenhuma)".to_owned() } else { text }
 }
 
 fn default_key(meta: &mnk::ControlMeta) -> &'static str {
@@ -305,9 +310,9 @@ fn default_key(meta: &mnk::ControlMeta) -> &'static str {
 pub(super) fn default_text(id: Id) -> String {
     match entry(id).2 {
         Field::Slider { default, decimals, .. } => format!("{default:.decimals$}"),
-        Field::Switch { default, .. } => if default { "On" } else { "Off" }.to_owned(),
+        Field::Switch { default, .. } => if default { "Ligado" } else { "Desligado" }.to_owned(),
         Field::Stepper { default, names, .. } => names[default].to_owned(),
-        Field::Key(Some(meta)) => default_key(meta).to_owned(),
+        Field::Key(Some(meta)) => shown_key(default_key(meta).to_owned()),
         Field::Key(None) | Field::Reset => String::new(),
     }
 }
@@ -338,12 +343,12 @@ pub(super) fn waits_for_start(id: Id, shown: Option<usize>) -> bool {
 }
 
 pub(super) fn active() -> Result<(), &'static str> {
-    mnk::enabled().then_some(()).ok_or("Keyboard and mouse controls are off.")
+    mnk::enabled().then_some(()).ok_or("O controle por teclado e mouse esta desligado.")
 }
 
 fn save(id: Id, edit: impl FnOnce() -> Save) -> Result<(), String> {
     if fixed(id).is_some() {
-        return Err("The environment fixes this value.".into());
+        return Err("Uma variavel de ambiente fixa este valor.".into());
     }
     if let Err(reason) = active() {
         tracing::warn!(?id, reason, "mouse and keyboard controls unavailable");
@@ -351,7 +356,7 @@ fn save(id: Id, edit: impl FnOnce() -> Save) -> Result<(), String> {
     }
     edit().map(|_| ()).map_err(|error| {
         tracing::warn!(?id, %error, file = ?mnk::bindings_path(), "could not save mouse and keyboard controls");
-        "Could not save the change to bindings.ini.".to_owned()
+        "Nao consegui salvar a mudanca no bindings.ini.".to_owned()
     })
 }
 
@@ -377,7 +382,7 @@ pub(super) fn reset(id: Id) -> Result<(), String> {
 
 pub(super) fn bind(id: usize, vk: Option<u8>) -> Result<(), String> {
     if vk.is_some_and(crate::modules::gameinput::shortcut) {
-        return Err("That key is used by a shortcut.".into());
+        return Err("Essa tecla ja e usada por um atalho.".into());
     }
     save(Id::Bind(id), || {
         let meta = mnk::CONTROLS.get(id).ok_or("unknown key binding")?;
@@ -455,7 +460,7 @@ mod tests {
             }
             for (i, meta) in mnk::CONTROLS.iter().enumerate() {
                 assert!(is_default(Id::Bind(i)), "{}", meta.key);
-                assert_eq!(default_text(Id::Bind(i)), mnk::format_binding(meta.key));
+                assert_eq!(default_text(Id::Bind(i)), shown_key(mnk::format_binding(meta.key)));
             }
             let i = mnk::CONTROLS.iter().position(|m| m.key == "A").unwrap();
             bind(i, Some(6)).unwrap();

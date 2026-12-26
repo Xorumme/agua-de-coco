@@ -2593,8 +2593,11 @@ mod reflection_tile_tests {
 /// range of entities streamed at all. The title drops the
 /// levels through its own jobs and sets its own views; a texture whose
 /// class has fewer levels is capped by the title after this, as before.
+///
+/// Behind DLSS the distance is taken as the output's view has it
+/// (`larp_hle::cardmem::stream_distance`; 1 where nothing changes).
 extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f32) -> u32 {
-    let x = d2 * scale;
+    let x = d2 * scale * larp_hle::cardmem::stream_distance();
     // With none the title reads nothing (the pointer need not be one).
     let i = if n == 0 {
         0
@@ -2630,6 +2633,11 @@ pub fn stream_band_choice(blake3_hex: &str, base: usize) {
     match unsafe { larp_loader::replace(base + f.rva, f.entry, stream_band as *const () as usize) } {
         Ok(()) => {
             larp_hle::cardmem::texture_drop_placed();
+            if let Some(m) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts) {
+                // SAFETY: the fourth of the title's four scales, the bands' own for an upscaler, in the
+                // image of this exact build, which stays mapped.
+                unsafe { larp_hle::cardmem::title_term_at(base + m.scales + 3 * size_of::<f32>()) };
+            }
             tracing::debug!("hook: tex_stream_band_from_thresholds at title+{:#x} replaced (texture detail)", f.rva);
         }
         Err(e) => tracing::warn!("hook: tex_stream_band_from_thresholds at title+{:#x} not replaced: {e}; {WITHOUT}", f.rva),

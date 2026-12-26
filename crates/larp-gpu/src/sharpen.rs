@@ -1086,20 +1086,20 @@ impl Pass {
 pub fn status() -> String {
     let mode = mode();
     if strength() <= 0.0 {
-        return format!("Off (filter: {}).", mode.label());
+        return format!("Desligado (filtro: {}).", mode.label());
     }
     let backend = match crate::dlss::upscaler() {
         crate::dlss::DLSS => "DLSS",
-        _ => return "The title's own upscaler is not sharpened.".to_owned(),
+        _ => return "O upscaler do proprio jogo nao recebe nitidez.".to_owned(),
     };
     if let Some(why) = GIVEN_UP[mode as usize].get() {
-        return format!("{} failed: {why}.", mode.label());
+        return format!("{} falhou: {why}.", mode.label());
     }
     if LAST_REQUEST.load(Relaxed) != 0 {
-        let space = if HDR.load(Relaxed) { "linear HDR" } else { "SDR" };
-        format!("{} on {backend}'s picture ({space}).", mode.label())
+        let space = if HDR.load(Relaxed) { "HDR linear" } else { "SDR" };
+        format!("{} na imagem do {backend} ({space}).", mode.label())
     } else {
-        format!("{} on {backend}'s picture.", mode.label())
+        format!("{} na imagem do {backend}.", mode.label())
     }
 }
 

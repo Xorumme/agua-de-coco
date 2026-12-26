@@ -70,13 +70,13 @@ async function clickPreset(app, id, html = app.renderGraphicsTop({})) {
 }
 
 test('the labeled graphics buttons and search results save and restore Custom for every quality tier', async () => {
-  for (const id of ['max-fps', 'performance', 'balanced', 'quality']) {
+  for (const id of ['max-fps', 'performance', 'balanced', 'quality', 'coco']) {
     const app = fixture()
     app.values.draw_scale = '92%'
     const before = { ...app.values }
     const html = app.renderGraphicsTop({ budget_gb: 12, reasons: [] })
     assert.match(html, />Quality preset<\/div>\s*<div class="looks" role="radiogroup" aria-label="Quality preset">/)
-    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality'])
+    assert.deepEqual([...html.matchAll(/data-art="([^"]+)"/g)].map(m => m[1]), ['max-fps', 'performance', 'balanced', 'quality', 'coco'])
     assert.equal(html.match(/tabindex="0"/g).length, 1)
     assertCustom(html, true, false)
     await clickPreset(app, id, html)
@@ -142,7 +142,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
     for (const key of ['desired_fps', 'graphics_quality_preset', 'first_person', 'resolution', ...Object.keys(personal)]) {
       assert.ok(!(key in pro), key)
     }
-    assert.equal(app.graphicsPresets().length, 4)
+    assert.equal(app.graphicsPresets().length, nvidia ? 5 : 4)
     for (const [id, mode, draw, density] of [
       ['max-fps', 'performance', '50%', '40%'], ['performance', 'balanced', '70%', '50%'],
       ['balanced', 'quality', '80%', '75%'], ['quality', 'quality', '100%', '100%'],
@@ -150,7 +150,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
       app.values.lod_scale = '0.25'
       app.applyGraphicsPreset(id)
       const batch = app.writes.at(-1)
-      assert.deepEqual(Object.keys(batch).sort(), Object.keys(app.writes[1]).sort())
+      const fps = ['max-fps', 'performance'].includes(id)
       for (const key of Object.keys(pro)) {
         assert.ok(!(key in batch), key)
         assert.equal(app.settingValue(key), pro[key])
@@ -161,9 +161,9 @@ test('all four graphics tiers preserve the console profile and personal choices 
       assert.equal(batch.traffic_density, density)
       assert.equal(batch.texture_detail, id === 'max-fps' ? '1 level down' : 'full')
       assert.equal(batch.upscaler_mode, mode)
-      assert.equal(batch.upscaler, nvidia ? 'dlss' : 'fsr')
-      assert.equal(batch.frame_generator, batch.upscaler)
-      assert.equal(batch.frame_generation, '2x')
+      assert.equal(batch.upscaler, nvidia ? 'dlss' : 'off')
+      assert.equal(batch.frame_generator, fps && nvidia ? 'dlss' : undefined)
+      assert.equal(batch.frame_generation, fps && nvidia ? '2x' : 'default')
       assert.equal(app.activeConsoleProfile(), 'ps5-pro')
       assert.equal(app.config.launch.resolution, 'default')
       for (const [key, value] of Object.entries(personal)) assert.equal(app.values[key], value)
@@ -389,7 +389,7 @@ test('smart 2x requires verified runtimes for older RTX, respects Linux pins and
       const fg = app.smartFrameGeneration()
       const unlock = status === 'Verified' && ['turing', 'ampere'].includes(arch)
       assert.equal(fg.launch.useMfgUnlocker, unlock)
-      assert.equal(fg.settings.frame_generator, unlock || ['ada', 'blackwell'].includes(arch) ? 'dlss' : 'fsr')
+      assert.equal(fg.settings.frame_generator, unlock || ['ada', 'blackwell'].includes(arch) ? 'dlss' : undefined)
     }
     const off = app.smartFrameGeneration(false)
     assert.ok(!('useMfgUnlocker' in off.launch), 'turning frame generation off preserves the unlocker preference')
@@ -412,15 +412,15 @@ test('smart presets use Streamline and preserve neural rendering when choosing 2
     for (const mode of ['off', 'm-int8', 'auto-performance']) {
       app.config.launch.dlssInt8 = mode
       app.packages = app.packages.filter(pkg => pkg.id !== 'streamline')
-      assert.equal(app.smartFrameGeneration().settings.frame_generator, 'fsr')
+      assert.equal(app.smartFrameGeneration().settings.frame_generator, undefined)
       app.packages.push({ id: 'streamline', status: 'Verified' })
       const native = ['ada', 'blackwell'].includes(arch)
       const int8 = ['turing', 'ampere'].includes(arch) && mode !== 'off'
       const fg = app.smartFrameGeneration()
-      assert.equal(fg.settings.frame_generator, native || int8 ? 'dlss' : 'fsr', arch + mode)
-      assert.equal(fg.settings.frame_generation, '2x')
+      assert.equal(fg.settings.frame_generator, native || int8 ? 'dlss' : undefined, arch + mode)
+      assert.equal(fg.settings.frame_generation, native || int8 ? '2x' : 'default')
       assert.equal(fg.launch.useMfgUnlocker, false)
-      app.applyGraphicsPreset('balanced')
+      app.applyGraphicsPreset('performance')
       assert.equal(app.config.launch.useMfgUnlocker, false)
       assert.equal(app.values.neural_rendering, 'on')
       assert.doesNotMatch(app.neuralRenderingWarning(), /openNR/)
@@ -626,6 +626,17 @@ test('Custom survives multiple presets and restart, without forking Default twic
   assertCustom(next.renderGraphicsTop({}), true, false)
   await next.runAction('undo-preset')
   assert.equal(next.graphicsPresets().find(next.matchesPreset).id, 'performance')
+})
+
+test('Custom also gives back what only the Agua de Coco mix changes, whatever was chosen first', async () => {
+  const app = fixture()
+  Object.assign(app.values, { draw_scale: '92%', ray_reconstruction: 'off', full_reflections: 'off', frame_generation: '3x' })
+  const before = { ...app.values }
+  for (const id of ['max-fps', 'coco', 'quality']) await clickPreset(app, id)
+  assert.equal(app.values.ray_reconstruction, 'on')
+  assert.ok(!('frame_generation' in app.values), 'leaving an FPS preset turns its generated frames off')
+  await clickPreset(app, 'custom')
+  assert.deepEqual(app.values, before)
 })
 
 test('a profile redraw stays usable after editing and a new custom mix replaces the old one', () => {

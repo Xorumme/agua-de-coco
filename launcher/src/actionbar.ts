@@ -8,11 +8,9 @@ import { playWhenDone, shadersReady } from './preparation'
 import { el, formatDuration, tx } from './render'
 import { state } from './state'
 import { esc } from './ui'
-import { updateMenu } from './updates'
 
 function actionbar(): string {
   return `<footer class="actionbar">
-    ${updateMenu()}
     <button type="button" class="foot-status" id="foot-status" data-action="rail-status" title="${tx('Show details')}" hidden>
       <strong id="rail-status-text"></strong>
       <span id="rail-status-detail"></span>
@@ -111,6 +109,14 @@ function updateActionbar(): void {
   main.disabled = !!state.stopping || (active ? !!state.starting : !!blocked || !firstRunReady())
   main.title = !active && !firstRunReady() ? firstRunPlayHint() : ''
 
+  const hero = el<HTMLButtonElement>('hero-play')
+  if (hero) {
+    hero.innerHTML = main.innerHTML
+    hero.disabled = main.disabled
+    hero.title = main.title
+    hero.classList.toggle('is-running', active)
+  }
+
   const more = el<HTMLButtonElement>('launch-more')!
   more.hidden = active
   more.disabled = blocked
@@ -118,7 +124,13 @@ function updateActionbar(): void {
   if (active) el('launch-menu')?.hidePopover()
   const now = el('launch-now')
   if (now) now.textContent = joining ? t('Play now') : shadersReady() ? t('Play') : t('Play now (may stutter)')
-  el<HTMLButtonElement>('prepare-play')!.disabled = !!state.runtimeBusy || !!state.runtimeAuto?.active || blocked || active || !firstRunReady() || !pathsReady('shaders', state.pathStates)
+  const prepare = el<HTMLButtonElement>('prepare-play')!
+  prepare.disabled = !!state.runtimeBusy || !!state.runtimeAuto?.active || blocked || active || !firstRunReady() || !pathsReady('shaders', state.pathStates)
+  const heroPrepare = el<HTMLButtonElement>('hero-prepare')
+  if (heroPrepare) {
+    heroPrepare.disabled = prepare.disabled
+    heroPrepare.hidden = active || shadersReady()
+  }
   el('shader-progress')!.hidden = !preparing
   el('play-after-label')!.hidden = !preparing
   const after = el<HTMLInputElement>('play-after')!

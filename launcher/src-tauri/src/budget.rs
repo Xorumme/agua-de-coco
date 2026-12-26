@@ -310,6 +310,10 @@ mod tests {
             let hw = adapter(case["gpu"].as_str().unwrap(), case["gb"].as_f64().unwrap());
             let mut config = Config::default();
             config.launch = serde_json::from_value(case["launch"].clone()).unwrap();
+            // The cases name the console only when it is not Series S.
+            if case["launch"]["console"].is_null() {
+                config.launch.console = "series-s".into();
+            }
             #[cfg(target_os = "linux")]
             config.linux.pins.clear();
             let settings = serde_json::from_value(case["settings"].clone()).unwrap();

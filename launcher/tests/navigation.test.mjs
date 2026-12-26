@@ -27,13 +27,13 @@ test('launcher modules have no import cycles and pages never import the shell', 
   for (const name of graph.keys()) visit(name, [])
 })
 
-const names = ['gameFileWarning', 'getTopbarSubtitle', 'primaryTab', 'sectionTabs', 'selectSub', 'selectTab', 'normalizeTab', 'runAction', 'renderPane', 'applySetupFix', 'selectSettingsSection', 'resetActiveSettingsTab', 'updateSystemBadge']
+const names = ['placeId', 'currentPlace', 'gameFileWarning', 'getTopbarSubtitle', 'primaryTab', 'sectionTabs', 'selectSub', 'selectTab', 'normalizeTab', 'runAction', 'renderPane', 'applySetupFix', 'selectSettingsSection', 'resetActiveSettingsTab', 'updateSystemBadge']
 const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
 assert.equal(handlers.length, names.length)
 const registry = statements.find(node => ts.isVariableStatement(node) &&
   node.declarationList.declarations[0].name.getText() === 'pages')
 const tabs = statements.filter(node => ts.isVariableStatement(node) &&
-  ['primary', 'subTabs'].includes(node.declarationList.declarations[0].name.getText()))
+  ['parents', 'places', 'subTabs'].includes(node.declarationList.declarations[0].name.getText()))
 const script = launcherScript([registry, ...tabs, ...handlers].map(node => node.getText().replace(/^export /, '')).join('\n') + '\nObject.keys(pages)')
 
 function fixture() {
@@ -46,7 +46,7 @@ function fixture() {
     esc: String, tx: String, document: { querySelector: () => ({ focus: () => calls.push('focus row') }) },
     boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
-    playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
+    homePage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
     modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'),
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
@@ -63,7 +63,8 @@ function fixture() {
     refreshSaveSources: () => calls.push('saves'),
   }
   const ids = runInNewContext(script, state)
-  assert.deepEqual([...runInNewContext('primary', state)], ['Settings', 'Saves', 'Mods', 'System'])
+  assert.deepEqual([...runInNewContext('places.map(placeId)', state)], ['tab-Play', 'category-graphics', 'category-display',
+    'category-controls', 'category-game', 'tab-Saves', 'tab-Mods', 'tab-System', 'category-launcher', 'category-advanced'])
   const original = state.el
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }

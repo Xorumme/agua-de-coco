@@ -59,11 +59,20 @@ Placas AMD e Intel não foram testadas.
 
 O projeto está em **fase de testes**, a caminho da primeira versão estável, a **0.1.0**.
 
-A próxima versão, 0.1-rc.5, está em preparação e traz um launcher novo:
+A versão atual, **0.1-rc.5**, traz um launcher novo:
 
 <div align="center">
 <img src="docs/imagens/launcher.png" alt="Tela de gráficos do novo launcher, com as predefinições de qualidade" width="820">
 </div>
+
+**Onde o desempenho está hoje**, em 4K com DLSS Qualidade, HDR e ray tracing:
+
+| DLSS 5 | Média | 1% mais lento |
+|---|---|---|
+| Ligado | 32,4 FPS | 23,1 FPS |
+| Desligado | 38,4 FPS | 26,5 FPS |
+
+Os detalhes estão nas [notas da versão](PATCH-NOTES.md#resultados-do-benchmark).
 
 **O que ainda incomoda:**
 
@@ -74,8 +83,8 @@ A próxima versão, 0.1-rc.5, está em preparação e traz um launcher novo:
 ## Como começar
 
 1. Baixe a versão mais recente em [Releases](https://github.com/Xorumme/agua-de-coco/releases) e extraia em uma pasta própria.
-2. Leia o `LEIA-ME` que vem no pacote. Os arquivos do DLSS não vão junto, por causa da licença da NVIDIA, e ele explica como adicioná-los.
-3. Abra o `Agua de Coco.bat` e, se ele pedir, informe onde está o jogo.
+2. Abra o launcher e informe onde está o jogo.
+3. Deixe-o instalar os componentes que faltam. Os arquivos do DLSS não vão no pacote, por causa da licença da NVIDIA.
 4. No jogo, aperte **F10** para abrir os ajustes.
 
 Para compilar por conta própria, veja o [guia técnico](docs/guia-tecnico.md).

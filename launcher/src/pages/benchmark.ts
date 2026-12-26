@@ -31,14 +31,26 @@ const FIELDS: { key: VariantKey; setting: string; label: string }[] = [
   { key: 'profile', setting: 'profile', label: 'Console profile' },
   { key: 'upscaler', setting: 'upscaler', label: 'Upscaler' },
   { key: 'upscalerMode', setting: 'upscaler_mode', label: 'Upscaler mode' },
+  { key: 'neuralRendering', setting: 'neural_rendering', label: 'Neural Rendering (DLSS 5)' },
+  { key: 'hdr', setting: 'hdr', label: 'HDR' },
   { key: 'textureDetail', setting: 'texture_detail', label: 'Texture detail' },
 ]
+const CURRENT: BenchmarkVariant = {
+  resolution: 'current', profile: 'current', upscaler: 'current', upscalerMode: 'current',
+  neuralRendering: 'current', hdr: 'current', textureDetail: 'current',
+}
+/** The project's reference: 1440p to 4K (DLSS Quality) in HDR, with DLSS 5 and without it. */
+const REFERENCE = ['on', 'off'].map((neuralRendering): BenchmarkVariant => ({
+  ...CURRENT, resolution: '3840x2160', upscaler: 'dlss', upscalerMode: 'quality', hdr: 'on', neuralRendering,
+}))
 // What a run's details and its report show, in order.
 const SAVED: [string, string][] = [
   ['resolution', 'Resolution'],
   ['profile', 'Console profile'],
   ['upscaler', 'Upscaler'],
   ['upscaler_mode', 'Upscaler mode'],
+  ['neural_rendering', 'Neural Rendering (DLSS 5)'],
+  ['hdr', 'HDR'],
   ['texture_detail', 'Texture detail'],
   ['frame_rate', 'Frame-rate cap'],
   ['vsync', 'VSync'],
@@ -47,7 +59,6 @@ const SAVED: [string, string][] = [
   ['dlss_preset', 'DLSS SR preset'],
   ['ray_reconstruction', 'Ray Reconstruction'],
   ['rr_preset', 'DLSS RR preset'],
-  ['hdr', 'HDR'],
 ]
 const STATUS: Record<string, string> = {
   running: 'Running',
@@ -61,9 +72,10 @@ const STATUS: Record<string, string> = {
 const page = {
   track: 'virage-reference',
   repeats: 1,
-  warmup: true,
+  warmup: false,
   uncapped: true,
-  variants: [] as BenchmarkVariant[],
+  current: false,
+  variants: REFERENCE.map(variant => ({ ...variant })),
   open: undefined as number | undefined, // -1 is the current settings
   historyCacheDir: '',
   history: { active: false, cacheReady: false, virageInstalled: false, downloading: false, virageVersion: null, runs: [] } as BenchmarkOverview,
@@ -118,12 +130,13 @@ const SHADERS_FIRST = 'Prepare shaders before benchmarking: otherwise VIrage mea
 
 function blocked(): string {
   if (!state.config.paths.gameDir || !state.config.paths.larpExe || !state.config.paths.dataDir) {
-    return t('Choose the game, VODKA and data folders in Settings first.')
+    return t('Choose the game, Agua de Coco and data folders in Settings first.')
   }
   if (state.process?.active && state.process.kind === 'shaders') return t('Wait for shader preparation to finish.')
   if (isBusyProcess()) return t('Close the game before starting VIrage.')
   const cached = page.history.cacheReady && page.historyCacheDir === state.config.paths.cacheDir
   if (!shadersReady() && !cached) return t(SHADERS_FIRST)
+  if (!page.current && !page.variants.length) return t('Add a variant or include your current settings.')
   return ''
 }
 
@@ -151,7 +164,6 @@ function displayValue(key: string, value: string): string {
 function choices(field: VariantKey): string[] {
   switch (field) {
     case 'profile': return ['series-s', 'series-x']
-    case 'upscaler': return ['off', 'dlss', 'fsr', 'xess']
     default: return state.definitions.get(FIELDS.find(f => f.key === field)!.setting)?.choices ?? []
   }
 }
@@ -168,9 +180,10 @@ function summary(variant?: BenchmarkVariant): string {
   const value = (field: (typeof FIELDS)[number]) =>
     variant && variant[field.key] !== 'current' ? variant[field.key] : baseline(field.setting)
   const upscaler = value(FIELDS[2])
+  const switches: Record<string, string> = { neuralRendering: 'DLSS 5', hdr: 'HDR' }
   return FIELDS
     .filter(field => field.key !== 'upscalerMode' || upscaler !== 'off')
-    .map(field => displayValue(field.setting, value(field)))
+    .map(field => (switches[field.key] ? switches[field.key] + ': ' : '') + displayValue(field.setting, value(field)))
     .join(' · ')
 }
 
@@ -296,7 +309,8 @@ function renderVariants(disabled: boolean): string {
       <button type="button" class="btn sm" id="bench-add" data-bench-add${disabled || page.variants.length >= MAX_VARIANTS ? ' disabled' : ''}>${tx('Add variant')}</button>
     </div>
     <div class="bench-body bench-variants">
-      <p class="setting-desc">${tx('Each variant runs after your current settings and changes only what it names.')}</p>
+      <p class="setting-desc">${tx('Each variant starts from your current settings and changes only what it names.')}</p>
+      ${switchRow('current', 'Also run the current settings', page.current, disabled)}
       ${needsProfileHint ? `<p class="setting-desc">${tx('A variant uses a different console profile. Prepare shaders for both profiles if needed.')}</p>` : ''}
       <div class="bench-variant">
         <div class="bench-variant-head">
@@ -347,7 +361,7 @@ function renderDetail(run: BenchmarkRun): string {
       </table>`
     : ''
   return `<tr class="bench-detail" id="bench-run-${esc(run.id)}"><td colspan="7"><div class="bench-detail-body">
-    <p>${esc(run.adapter ?? t('Unknown graphics card'))} · VODKA ${esc(run.vodka)} · VIrage ${esc(run.virage)}</p>
+    <p>${esc(run.adapter ?? t('Unknown graphics card'))} · Agua de Coco ${esc(run.vodka)} · VIrage ${esc(run.virage)}</p>
     ${run.duration !== null ? `<p>${tx('Duration: {0} s', run.duration)}</p>` : ''}
     ${run.message ? `<p class="bench-error">${esc(backendText(run.message))}</p>` : ''}
     <dl class="bench-facts">${SAVED.map(([key, label]) => `<dt>${tx(label)}</dt><dd>${run.settings[key] ? esc(displayValue(key, run.settings[key])) : '—'}</dd>`).join('')}</dl>
@@ -436,7 +450,7 @@ function renderBenchmark(): string {
       <div><h1 id="bench-title">${tx('Benchmark')}</h1><button type="button" class="bench-link" data-bench-link>${brand} · The VIrage Team · GPLv3+</button></div>
       <div class="bench-actions">${head}</div>
     </div>
-    ${version && !busy && !page.history.virageInstalled ? `<p class="setting-desc">${tx('First run downloads VIrage (~6.4 MB) from GTA Hub.')}</p>` : ''}
+    ${version && !busy && !page.history.virageInstalled ? `<p class="setting-desc">${tx('First run downloads VIrage (~6.4 MB) from GitHub.')}</p>` : ''}
     ${status ? `<div class="page-cols"><div class="page-main bench-main">${options}</div><div class="bench-aside">${status}</div></div>` : `<div class="bench-main">${options}</div>`}
     ${renderLatest()}
     ${renderHistory()}
@@ -457,6 +471,7 @@ async function start(): Promise<void> {
       repeats: page.repeats,
       warmup: page.warmup,
       uncapped: page.uncapped,
+      current: page.current,
       variants: page.variants,
     })
   } catch (reason) {
@@ -482,7 +497,7 @@ async function generate(): Promise<void> {
       metrics: [t('Average FPS'), t('FPS at p95'), t('FPS at p99')],
       name: run => variantName(run.variant) + ' · ' + run.repeat,
       number,
-      settings: run => SAVED.slice(0, 8).filter(([key]) => key in run.settings).map(([key, label]) =>
+      settings: run => SAVED.slice(0, 10).filter(([key]) => key in run.settings).map(([key, label]) =>
         `${t(label)}: ${displayValue(key, run.settings[key] ?? 'default')}`),
     })
     showReport()
@@ -589,7 +604,7 @@ function onClick(event: Event): void {
     page.open = page.open === index ? undefined : index
     redraw()
   } else if ('benchAdd' in data) {
-    page.variants.push({ resolution: 'current', profile: 'current', upscaler: 'current', upscalerMode: 'current', textureDetail: 'current' })
+    page.variants.push({ ...CURRENT })
     page.open = page.variants.length - 1
     redraw()
   } else if (data.benchRemove !== undefined) {
@@ -621,6 +636,7 @@ function onChange(event: Event): void {
     const checked = (target as HTMLInputElement).checked
     if (data.benchSwitch === 'warmup') page.warmup = checked
     else if (data.benchSwitch === 'uncapped') page.uncapped = checked
+    else if (data.benchSwitch === 'current') page.current = checked
     else if (data.benchSwitch === 'showWarmup') page.showWarmup = checked
   } else return
   event.stopPropagation()

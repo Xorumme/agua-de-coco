@@ -138,7 +138,7 @@ impl PopulationState {
         if self.is_crowd_hooked() {
             String::new()
         } else {
-            "Crowd density hooks are unavailable for this build.".to_owned()
+            "A densidade de pessoas nao funciona nesta versao do jogo.".to_owned()
         }
     }
 
@@ -146,7 +146,7 @@ impl PopulationState {
         if self.is_traffic_hooked() {
             String::new()
         } else {
-            "Traffic density hooks are unavailable for this build.".to_owned()
+            "A densidade de trafego nao funciona nesta versao do jogo.".to_owned()
         }
     }
 }

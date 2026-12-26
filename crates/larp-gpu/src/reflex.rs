@@ -283,7 +283,7 @@ pub fn status() -> String {
     let (wanted, paused) = effective_now();
     if paused {
         return if WANTED.load(Relaxed) != Mode::Off as u8 {
-            "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
+            "Pausado enquanto a geracao de quadros XeSS usa o Intel XeLL.".to_owned()
         } else {
             String::new()
         };
@@ -294,11 +294,11 @@ pub fn status() -> String {
 
 fn status_of(wanted: u8, given: u8, active: bool, missing: Option<&str>) -> String {
     if given != wanted {
-        return "Given to the driver at the title's next frame.".to_owned();
+        return "O driver recebe no proximo quadro do jogo.".to_owned();
     }
     match missing {
-        Some(why) if wanted != Mode::Off as u8 => format!("Not there: {why}."),
-        _ if wanted != Mode::Off as u8 && !active => "The driver refused the mode.".to_owned(),
+        Some(why) if wanted != Mode::Off as u8 => format!("Indisponivel: {why}."),
+        _ if wanted != Mode::Off as u8 && !active => "O driver recusou este modo.".to_owned(),
         _ => String::new(),
     }
 }
@@ -2455,9 +2455,9 @@ mod tests {
             assert_eq!(status_of(wanted, wanted, s.f.active, None), "");
         }
         // The lines it does show are as before.
-        assert_eq!(status_of(boost, on, true, None), "Given to the driver at the title's next frame.");
-        assert_eq!(status_of(on, on, false, None), "The driver refused the mode.");
-        assert_eq!(status_of(on, on, false, Some("no host device")), "Not there: no host device.");
+        assert_eq!(status_of(boost, on, true, None), "O driver recebe no proximo quadro do jogo.");
+        assert_eq!(status_of(on, on, false, None), "O driver recusou este modo.");
+        assert_eq!(status_of(on, on, false, Some("no host device")), "Indisponivel: no host device.");
         assert_eq!(status_of(off, off, false, Some("no host device")), "");
     }
 

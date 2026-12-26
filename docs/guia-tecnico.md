@@ -2,7 +2,7 @@
 
 Como instalar, ajustar, medir e compilar o Agua de Coco.
 
-Este guia acompanha a **0.1-rc.5**, em preparação. O launcher e o `Medir a placa.bat` chegam com ela.
+Este guia acompanha a **0.1-rc.5**.
 
 **Nesta página:** [Requisitos](#requisitos) · [Instalar e abrir](#instalar-e-abrir) · [Pastas](#o-que-há-em-cada-pasta) · [Ajustes](#ajustes) · [Medir](#medir-o-desempenho) · [Problemas](#se-algo-der-errado) · [Compilar](#compilar)
 
@@ -20,8 +20,11 @@ O projeto é testado em um único PC, com RTX 5080 e Ryzen 7 7800X3D. Outras com
 ## Instalar e abrir
 
 1. Extraia o pacote em uma pasta só dele.
-2. Adicione os arquivos do DLSS, como explica o `LEIA-ME` do pacote. A licença da NVIDIA não permite incluí-los.
-3. Abra pelo launcher ou pelo `Agua de Coco.bat`. Na primeira vez, informe onde está o `game_scarlett_master.exe`.
+2. Abra o `launcher-agua-de-coco.exe` e informe onde está o `game_scarlett_master.exe`.
+3. Deixe o launcher instalar os componentes que faltam. Entre eles estão os arquivos do DLSS, que a licença da NVIDIA não permite incluir no pacote.
+4. Clique em **Jogar**.
+
+Depois disso, o jogo também abre direto pelo `Agua de Coco.bat`.
 
 A primeira abertura demora mais, porque o jogo prepara os shaders para a sua placa. Nas seguintes, esse trabalho já está guardado.
 
@@ -30,6 +33,10 @@ Quem prefere a linha de comando pode usar:
 ```
 aguadecoco.exe run "<pasta do jogo>\game_scarlett_master.exe" --execute
 ```
+
+### Atualizar
+
+O launcher avisa quando sai uma versão nova e instala com um clique, depois de conferir o arquivo. Em **Configurações > Versão do Agua de Coco**, escolha entre receber só as versões estáveis ou também as de teste (RC). Configurações, saves e shaders são mantidos.
 
 ## O que há em cada pasta
 
@@ -115,7 +122,7 @@ Para comparar dois resultados, mantenha a mesma resolução, o mesmo HDR e a ger
 |---|---|
 | HDR não liga | Ative o HDR nas configurações de tela do Windows antes de abrir o jogo |
 | DLSS 5 não liga | Se o jogo foi encerrado à força, feche pelo menu e abra outra vez |
-| DLSS não aparece | Confira se os arquivos da NVIDIA estão na pasta indicada pelo `LEIA-ME` |
+| DLSS não aparece | Abra o launcher e instale os componentes que ele indicar |
 | O jogo não é encontrado | Apague o `jogo.txt` e abra o `.bat` de novo |
 
 Se o problema continuar, [abra um relato](https://github.com/Xorumme/agua-de-coco/issues) com o seu PC, o ponto do jogo e o registro da pasta `logs`. Antes de enviar o registro, veja se ele não mostra nomes de pastas que você prefere manter privados.

@@ -135,6 +135,13 @@ pub fn external_requested() -> bool {
     wanted() && NOT_USED.get().is_none() && asked_upscaler() != OWN
 }
 
+/// The render size as a part of the output's while DLSS answers, as the title
+/// was last told; `None` with the title's own upscaler or before it asks.
+pub(crate) fn answered_scale() -> Option<f32> {
+    let taken = TAKEN.load(Relaxed);
+    (taken != NOT_TAKEN && upscaler_of(taken) != OWN && NOT_USED.get().is_none()).then(|| f32::from_bits(taken as u32))
+}
+
 /// Whether the player's choice leaves the upscaling to DLSS where it is there.
 pub(crate) fn dlss_chosen() -> bool {
     wanted() && matches!(ASKED_UPSCALER.load(Relaxed), DEFAULT | DLSS)
@@ -331,8 +338,8 @@ pub fn live() -> bool {
 fn unavailable(asked: u32, why: &str, missing: &[OnceLock<String>]) -> String {
     let detail = asked.checked_sub(1).and_then(|i| missing.get(i as usize)).and_then(OnceLock::get);
     match detail {
-        Some(error) => format!("Not there: {why}. {}: {error}.", name(asked)),
-        None => format!("Not there: {why}."),
+        Some(error) => format!("Indisponivel: {why}. {}: {error}.", name(asked)),
+        None => format!("Indisponivel: {why}."),
     }
 }
 
@@ -347,20 +354,20 @@ pub fn status() -> String {
     let asked = ASKED_UPSCALER.load(Relaxed);
     if asked == DLSS && !ready(asked) {
         let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
-        said.push(format!("{} not there: {why}.", name(asked)));
+        said.push(format!("{} indisponivel: {why}.", name(asked)));
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
-            said.push(if live() { "Waits for the title's frame reset." } else { "Taken at the next start." }.to_owned());
+            said.push(if live() { "Esperando o jogo refazer o quadro." } else { "Vale na proxima abertura." }.to_owned());
         }
         taken if taken != NOT_TAKEN && native_fallback(taken) => {
-            said.push("Series S native mode unavailable. Using Quality.".to_owned());
+            said.push("Modo nativo do Series S indisponivel. Usando Qualidade.".to_owned());
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
             DLSS if crate::rrraw::running() => {
-                said.push("DLSS is active. Raw reflections keep it on while they run.".to_owned());
+                said.push("DLSS ativo. Os Reflexos detalhados mantem ele ligado.".to_owned());
             }
-            DLSS => said.push("DLSS is active.".to_owned()),
+            DLSS => said.push("DLSS ativo.".to_owned()),
             _ => {}
         },
     }
@@ -3104,12 +3111,12 @@ mod tests {
         use super::{DEFAULT, OnceLock, unavailable};
         let errors = ["ngx", "intel"].map(|s| OnceLock::from(s.to_owned()));
         for (backend, detail) in [(DLSS, "DLSS: ngx")] {
-            assert_eq!(unavailable(backend, "none", &errors), format!("Not there: none. {detail}."));
+            assert_eq!(unavailable(backend, "none", &errors), format!("Indisponivel: none. {detail}."));
         }
         for backend in [DEFAULT, OWN, 4] {
-            assert_eq!(unavailable(backend, "none", &errors), "Not there: none.");
+            assert_eq!(unavailable(backend, "none", &errors), "Indisponivel: none.");
         }
-        assert_eq!(unavailable(DLSS, "no hooks", &[OnceLock::new()]), "Not there: no hooks.");
+        assert_eq!(unavailable(DLSS, "no hooks", &[OnceLock::new()]), "Indisponivel: no hooks.");
     }
 
     #[test]

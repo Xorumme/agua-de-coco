@@ -124,7 +124,7 @@ pub(super) fn groups(tab: Tab) -> &'static [Group] {
 }
 
 const OVERRIDES: Group = Group {
-    title: "Engine overrides",
+    title: "Ajustes internos do motor",
     note: Some("Ajustes de console que nunca foram testados no PC. Alguns nao fazem nada, e outros podem quebrar a imagem."),
     major: true,
     items: &[],
@@ -238,9 +238,9 @@ const BUTTONS: &[Group] = &[
 ];
 
 /// Under Flying.
-const FLYING: &str = "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.";
+const FLYING: &str = "Giro da aeronave no L1/R1 (em Controles) poe o giro no L1/R1, o tiro na Cruz e a roda de armas no Quadrado.";
 /// Under Boats and swimming.
-const SWIMMING: &str = "Swimming uses your On foot buttons. Changing one here changes it on foot too.";
+const SWIMMING: &str = "Nadar usa os botoes do grupo A pe. Mudar um aqui muda la tambem.";
 
 /// The row that puts every action back on its own button, in every set.
 pub(super) const RESET_BUTTONS: u8 = u8::MAX;
@@ -251,7 +251,7 @@ pub(super) fn pad_words(at: u8) -> Words {
         Some(a) => a.words,
         None => Words {
             label: "Restaurar botoes do controle",
-            about: "Puts every action back on its own button, on foot and in every vehicle.",
+            about: "Devolve cada acao ao botao original dela, a pe e em todos os veiculos.",
         },
     }
 }
@@ -288,8 +288,8 @@ macro_rules! pad {
                 label: $label,
                 about: concat!(
                     $about,
-                    " Press Cross or Enter, then the new button; Esc or 5 seconds cancels. Its old button takes what \
-                     the new one did. Only while you play."
+                    " Aperte Cruz ou Enter e depois o botao novo; Esc ou 5 segundos cancela. O botao antigo fica com \
+                     a acao do novo. So durante o jogo."
                 ),
             },
             set: $set,
@@ -300,48 +300,48 @@ macro_rules! pad {
 
 /// The Controller tab's actions, by their [`Item::Pad`] number.
 pub(super) const PAD_ACTIONS: &[PadAction] = &[
-    pad!("Sprint / Confirm", Some(Set::Foot), 0, "Sprint on foot, swim faster and confirm."),
-    pad!("Jump / Climb", Some(Set::Foot), 2, "Jump and climb on foot."),
-    pad!("Crouch", Some(Set::Foot), 8, "Crouch on foot."),
-    pad!("Look behind", Some(Set::Foot), 9, "Look behind on foot."),
-    pad!("Enter vehicle", Some(Set::Foot), 3, "Get into a vehicle."),
-    pad!("Interact", Some(Set::Foot), 13, "Interact, and the partner menu."),
-    pad!("D-pad left", Some(Set::Foot), 12, "The left contextual action on foot."),
-    pad!("Fire", Some(Set::Foot), 7, "Fire or attack."),
-    pad!("Aim", Some(Set::Foot), 6, "Aim."),
-    pad!("Reload / Cancel", Some(Set::Foot), 1, "Reload, cancel and melee."),
-    pad!("Weapon wheel", Some(Set::Foot), 4, "Hold it for the weapon wheel."),
-    pad!("Take cover", Some(Set::Foot), 5, "Take cover."),
-    pad!("Accelerate", Some(Set::Drive), 7, "Accelerate in a car or on a bike."),
-    pad!("Brake", Some(Set::Drive), 6, "Brake in a car or on a bike."),
-    pad!("Handbrake", Some(Set::Drive), 0, "The handbrake."),
-    pad!("Horn", Some(Set::Drive), 8, "The horn."),
-    pad!("Atirar do veiculo", Some(Set::Drive), 5, "Fire from a car or a bike."),
-    pad!("Weapon wheel", Some(Set::Drive), 4, "Hold it for the weapon wheel while driving."),
-    pad!("Look behind", Some(Set::Drive), 9, "Look behind while driving."),
-    pad!("Radio", Some(Set::Drive), 12, "The radio."),
-    pad!("Headlights", Some(Set::Drive), 13, "The headlights."),
-    pad!("Exit vehicle", Some(Set::Drive), 3, "Get out of a car or off a bike."),
-    pad!("Throttle / Accelerate", Some(Set::Fly), 7, "Throttle in a plane, a helicopter or a blimp."),
-    pad!("Yaw left", Some(Set::Fly), 2, "Turn the nose left."),
-    pad!("Yaw right", Some(Set::Fly), 1, "Turn the nose right."),
-    pad!("Fire", Some(Set::Fly), 5, "Fire the aircraft's weapons."),
-    pad!("Landing gear", Some(Set::Fly), 8, "Raise and lower the landing gear."),
-    pad!("Exit aircraft", Some(Set::Fly), 3, "Get out of the aircraft."),
-    pad!("Drone up", Some(Set::Drone), 7, "Fly a drone up. Drones have their own buttons."),
-    pad!("Drone down", Some(Set::Drone), 6, "Fly a drone down. Drones have their own buttons."),
-    pad!("Accelerate", Some(Set::Boat), 7, "Accelerate a boat."),
-    pad!("Brake", Some(Set::Boat), 6, "Brake a boat."),
-    pad!("Boat jump", Some(Set::Boat), 2, "Jump with a boat."),
-    pad!("Horn", Some(Set::Boat), 8, "The boat's horn."),
-    pad!("Atirar do barco", Some(Set::Boat), 5, "Fire from a boat."),
-    pad!("Look behind", Some(Set::Boat), 9, "Look behind in a boat."),
-    pad!("Exit boat", Some(Set::Boat), 3, "Get out of the boat."),
-    pad!("Swim faster", Some(Set::Foot), 0, "Swim faster. The same button as Sprint / Confirm on foot."),
-    pad!("Phone", None, 10, "Open the phone. Up in menus. In every seat."),
-    pad!("Quick navigation", None, 11, "Hold it for quick navigation. In every seat."),
-    pad!("Map", None, 15, "Open the map. In every seat."),
-    pad!("Pause menu", None, 14, "Open the pause menu. In every seat."),
+    pad!("Correr / Confirmar", Some(Set::Foot), 0, "Corre a pe, nada mais rapido e confirma."),
+    pad!("Pular / Escalar", Some(Set::Foot), 2, "Pula e escala a pe."),
+    pad!("Agachar", Some(Set::Foot), 8, "Agacha a pe."),
+    pad!("Olhar para tras", Some(Set::Foot), 9, "Olha para tras a pe."),
+    pad!("Entrar no veiculo", Some(Set::Foot), 3, "Entra em um veiculo."),
+    pad!("Interagir", Some(Set::Foot), 13, "Interage e abre o menu do parceiro."),
+    pad!("Direcional esquerdo", Some(Set::Foot), 12, "A acao de contexto da esquerda, a pe."),
+    pad!("Atirar", Some(Set::Foot), 7, "Atira ou ataca."),
+    pad!("Mirar", Some(Set::Foot), 6, "Mira."),
+    pad!("Recarregar / Cancelar", Some(Set::Foot), 1, "Recarrega, cancela e ataca de perto."),
+    pad!("Roda de armas", Some(Set::Foot), 4, "Segure para abrir a roda de armas."),
+    pad!("Proteger-se", Some(Set::Foot), 5, "Busca cobertura."),
+    pad!("Acelerar", Some(Set::Drive), 7, "Acelera o carro ou a moto."),
+    pad!("Frear", Some(Set::Drive), 6, "Freia o carro ou a moto."),
+    pad!("Freio de mao", Some(Set::Drive), 0, "O freio de mao."),
+    pad!("Buzina", Some(Set::Drive), 8, "A buzina."),
+    pad!("Atirar do veiculo", Some(Set::Drive), 5, "Atira do carro ou da moto."),
+    pad!("Roda de armas", Some(Set::Drive), 4, "Segure para abrir a roda de armas dirigindo."),
+    pad!("Olhar para tras", Some(Set::Drive), 9, "Olha para tras dirigindo."),
+    pad!("Radio", Some(Set::Drive), 12, "O radio."),
+    pad!("Farois", Some(Set::Drive), 13, "Os farois."),
+    pad!("Sair do veiculo", Some(Set::Drive), 3, "Sai do carro ou da moto."),
+    pad!("Acelerar / Potencia", Some(Set::Fly), 7, "Potencia do aviao, do helicoptero ou do dirigivel."),
+    pad!("Girar para a esquerda", Some(Set::Fly), 2, "Vira o nariz para a esquerda."),
+    pad!("Girar para a direita", Some(Set::Fly), 1, "Vira o nariz para a direita."),
+    pad!("Atirar", Some(Set::Fly), 5, "Dispara as armas da aeronave."),
+    pad!("Trem de pouso", Some(Set::Fly), 8, "Recolhe e baixa o trem de pouso."),
+    pad!("Sair da aeronave", Some(Set::Fly), 3, "Sai da aeronave."),
+    pad!("Drone: subir", Some(Set::Drone), 7, "Sobe o drone. Drones tem botoes proprios."),
+    pad!("Drone: descer", Some(Set::Drone), 6, "Desce o drone. Drones tem botoes proprios."),
+    pad!("Acelerar", Some(Set::Boat), 7, "Acelera o barco."),
+    pad!("Frear", Some(Set::Boat), 6, "Freia o barco."),
+    pad!("Pulo do barco", Some(Set::Boat), 2, "Pula com o barco."),
+    pad!("Buzina", Some(Set::Boat), 8, "A buzina do barco."),
+    pad!("Atirar do barco", Some(Set::Boat), 5, "Atira do barco."),
+    pad!("Olhar para tras", Some(Set::Boat), 9, "Olha para tras no barco."),
+    pad!("Sair do barco", Some(Set::Boat), 3, "Sai do barco."),
+    pad!("Nadar mais rapido", Some(Set::Foot), 0, "Nada mais rapido. E o mesmo botao de Correr / Confirmar."),
+    pad!("Telefone", None, 10, "Abre o telefone. Sobe nos menus. A pe e nos veiculos."),
+    pad!("Navegacao rapida", None, 11, "Segure para a navegacao rapida. A pe e nos veiculos."),
+    pad!("Mapa", None, 15, "Abre o mapa. A pe e nos veiculos."),
+    pad!("Menu de pausa", None, 14, "Abre o menu de pausa. A pe e nos veiculos."),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -397,121 +397,138 @@ macro_rules! options {
 
 options! {
     IMAGE("Qualidade da imagem") {
-        "upscaler" => row("Upscaling",
-            "Rebuilds a sharp image from fewer pixels. TAAU is the game's own upscaler. DLSS needs an RTX GPU."),
-        "upscaler_mode" => row("Upscaling mode",
-            "Lower modes render fewer pixels for more FPS. Native renders at full resolution.")
+        "upscaler" => row("Upscaler",
+            "Monta uma imagem nitida a partir de menos pixels. TAAU e o do proprio jogo. O DLSS precisa de uma \
+             placa RTX."),
+        "upscaler_mode" => row("Modo do upscaler",
+            "Os modos mais baixos desenham menos pixels e dao mais FPS. Nativo desenha na resolucao cheia.")
             .when(|v| v("upscaler") > 0.0),
-        "upscaler_sharpening" => row("Sharpness",
-            "Raise it for crisper detail. Too high adds bright halos around edges.")
+        "upscaler_sharpening" => row("Nitidez do upscaler",
+            "Aumente para um detalhe mais vivo. Alto demais cria halos claros em volta das bordas.")
             .slider().when(|v| v("upscaler") > 0.0),
-        "upscaler_sharpener" => row("Sharpening filter",
-            "RCAS and NIS work with DLSS and FSR. CAS needs DLSS.")
+        "upscaler_sharpener" => row("Filtro de nitidez",
+            "O jeito de dar nitidez a imagem do DLSS: RCAS (padrao), NIS ou CAS. Troca na hora.")
             .when(|v| v("upscaler") > 0.0 && v("upscaler_sharpening") > 0.0),
         "ray_reconstruction" => row("Ray Reconstruction",
-            "Uses DLSS to clean up noise in ray-traced reflections and shadows. Uses more VRAM."),
-        "raw_reflections" => row("Raw reflections",
-            "Sharper, fuller reflections, especially on water. Costs some FPS. If they fail, most of that stays until a restart. Needs DLSS with Ray Reconstruction, and both stay on while raw reflections run.")
+            "Usa o DLSS para limpar o ruido dos reflexos e das sombras de ray tracing. Gasta mais VRAM."),
+        "raw_reflections" => row("Reflexos detalhados",
+            "Reflexos mais nitidos e completos, sobretudo na agua. Custa alguns FPS. Precisa do DLSS com Ray \
+             Reconstruction, que ficam ligados junto. Se falhar, quase tudo isso so sai ao reiniciar.")
             .when(|v| v("upscaler") == 1.0 && v("ray_reconstruction") > 0.0),
     }
     SMOOTHNESS("Suavidade e resposta") {
-        "frame_generation" => row("Frame generation",
-            "Adds frames for smoother motion. Needs DLSS, FSR or XeSS upscaling. It adds input delay, so turn it on \
-             when the game already runs at 40 FPS or more."),
-        "frame_generator" => row("Frame generation type",
-            "DLSS works on RTX 40 and 50. On RTX 20 and 30 it needs Unlock frame generation or DLSS INT8 in the \
-             launcher. FSR and XeSS give 2x on NVIDIA and AMD GPUs. XeSS applies after a restart.")
+        "frame_generation" => row("Geracao de quadros",
+            "Cria quadros entre os do jogo para um movimento mais suave. Precisa do DLSS. Soma atraso ao \
+             controle: ligue quando o jogo ja passa de 40 FPS."),
+        "frame_generator" => row("Gerador de quadros",
+            "O DLSS gera quadros nas RTX 40 e 50. Nas RTX 20 e 30 ele precisa do desbloqueio ou do DLSS INT8, no \
+             launcher.")
+            .when(|v| v("frame_generation") > 0.0),
+        "fg_hud_sharp" => row("HUD nitido com FG",
+            "Ligado: o HUD fica nitido nos quadros gerados, mas borra quando a camera se move. Desligado (padrao): o HUD \
+             vai por cima deles, um quadro atrasado.")
             .when(|v| v("frame_generation") > 0.0),
         "reflex" => row("NVIDIA Reflex",
-            "Makes the game react faster to your input. Boost also keeps the GPU clock high, which uses more power."),
+            "Faz o jogo responder mais rapido ao seu comando. Reforco tambem mantem o clock da placa alto, o que \
+             gasta mais energia."),
         "frame_warp" => row("Reflex Frame Warp",
-            "Experimental. Shifts each frame to your latest aim. Needs an RTX GPU and an upscaler. Works with DLSS \
-             frame generation or with frame generation off."),
-        "frame_pacing" => row("Smooth frame pacing",
-            "Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay."),
+            "Experimental. Desloca cada quadro para a sua mira mais recente. Precisa de RTX e do DLSS. Funciona \
+             com a geracao de quadros do DLSS ou com ela desligada."),
+        "frame_pacing" => row("Ritmo de quadros suave",
+            "Mantem os quadros igualmente espacados quando o jogo roda abaixo do limite. Pode somar um pouco de \
+             atraso ao controle."),
     }
-    DETAIL("Detail") {
+    DETAIL("Detalhe") {
         "texture_detail" => row("Qualidade das texturas",
-            "Lower this first if you run out of VRAM. Each step down halves the resolution of streamed textures.")
+            "Reduza esta primeiro se faltar VRAM. Cada passo para baixo corta pela metade a resolucao das \
+             texturas transmitidas.")
             .reverse(),
         "texture_sharpness" => row("Nitidez das texturas",
             "Nitida mantem o detalhe fino ao ampliar. Escolha Suave se grades metalicas ou tecido piscam. \
              Vale depois de reiniciar.")
             .reverse(),
-        "anisotropic_filtering" => row("16x anisotropic filtering",
-            "Keeps roads, floors and walls sharp when seen at a low angle. Off uses the game's own, lower levels. Applies \
-             after a restart, which prepares some shaders again."),
-        "full_reflections" => row("Full-detail reflections",
-            "Reflections in water and glass look sharper. Costs some FPS. Applies after a restart."),
-        "draw_scale" => row("Draw distance",
-            "How far away objects and grass keep their detail. Below 100%, the game also hides more small objects.")
+        "anisotropic_filtering" => row("Filtragem anisotropica 16x",
+            "Mantem ruas, pisos e paredes nitidos vistos de raspao. Desligado usa os niveis menores do jogo. Vale \
+             depois de reiniciar, e alguns shaders sao refeitos."),
+        "full_reflections" => row("Reflexos em detalhe total",
+            "Os reflexos na agua e no vidro ficam mais nitidos. Custa alguns FPS. Vale depois de reiniciar."),
+        "draw_scale" => row("Escala de distancia de desenho",
+            "Ate onde objetos e grama mantem o detalhe. Abaixo de 100%, o jogo tambem esconde mais objetos \
+             pequenos.")
             .slider(),
-        "crowd_density" => row("Pedestrian density", "Fewer pedestrians take load off the CPU in busy areas.").slider(),
-        "traffic_density" => row("Traffic density",
-            "Fewer moving and parked vehicles take load off the CPU in busy areas.").slider(),
+        "crowd_density" => row("Densidade de pessoas",
+            "Menos pedestres aliviam o processador em areas cheias.").slider(),
+        "traffic_density" => row("Densidade de trafego",
+            "Menos veiculos na rua e estacionados aliviam o processador em areas cheias.").slider(),
     }
-    EFFECTS("Effects") {
-        "motion_blur" => row("Motion blur", "Blurs fast movement."),
-        "depth_of_field" => row("Depth of field", "Blurs whatever is outside the camera's focus, mostly in cutscenes."),
-        "color_filter" => row("Colour filter",
-            "Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.").slider(),
-        "vignette" => row("Vignette", "Darkens the corners of the screen."),
-        "aim_vignette" => row("Vinheta de mira e velocidade", "Darkens the corners while you aim or drive fast."),
-        "dark_edges" => row("Dark screen edges",
-            "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on."),
-        "heat_haze" => row("Heat haze", "Shimmer above hot roads and engines."),
-        "rain_fix" => row("Rain fix",
-            "Brings back missing rain in free roam. Missions and cutscenes keep their own rain."),
+    EFFECTS("Efeitos") {
+        "motion_blur" => row("Desfoque de movimento", "Borra o que se move rapido."),
+        "depth_of_field" => row("Profundidade de campo",
+            "Borra o que esta fora do foco da camera, quase sempre nas cenas."),
+        "color_filter" => row("Filtro de cor",
+            "Reduz o amarelado da imagem. 0% deixa como esta; 100% da a correcao mais forte.").slider(),
+        "vignette" => row("Vinheta", "Escurece os cantos da tela."),
+        "aim_vignette" => row("Vinheta de mira e velocidade", "Escurece os cantos quando voce mira ou dirige rapido."),
+        "dark_edges" => row("Bordas escuras da tela",
+            "Escurece as bordas da imagem. Se aparecerem blocos quadrados com isto desligado, ligue de novo."),
+        "heat_haze" => row("Bruma de calor", "O ar tremulando sobre ruas e motores quentes."),
+        "rain_fix" => row("Correcao de chuva",
+            "Traz de volta a chuva que falta no modo livre. Missoes e cenas mantem a chuva delas."),
     }
     EXPERIMENTAL("Experimental") {
-        "neural_rendering" => row("Neural Rendering",
-            "DLSS 5 lighting for RTX GPUs. Needs Windows and an upscaler. Uses a lot of GPU power and VRAM. \
-             Download the runtimes on the launcher's System page first."),
-        "neural_rendering_scale" => row("Neural Rendering resolution",
-            "Lower values reduce GPU work and soften fine detail. Your display resolution stays the same.")
+        "neural_rendering" => row("Renderizacao Neural (DLSS 5)",
+            "Iluminacao do DLSS 5 para placas RTX. Precisa do Windows e do DLSS ligado. Usa muita placa e muita \
+             VRAM. Instale antes os arquivos em Sistema, no launcher."),
+        "neural_rendering_scale" => row("Escala do DLSS 5",
+            "Valores menores aliviam a placa e suavizam o detalhe fino. A resolucao da tela nao muda.")
             .slider().when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_passes" => row("Neural Rendering passes",
-            "Extra passes cost GPU time and VRAM. Cards with 8 GB or low available memory run at 1x even when you choose 2x or 3x.")
+        "neural_rendering_passes" => row("Passadas da Renderizacao Neural",
+            "Passadas extras custam tempo de placa e VRAM. Placas com 8 GB ou pouca memoria livre rodam em 1x \
+             mesmo que voce escolha 2x ou 3x.")
             .when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_style" => row("Neural Rendering style",
-            "Natural keeps the game's exposure and colours. Standard and cinematic add stronger contrast and shadow darkening.")
+        "neural_rendering_style" => row("Estilo da Renderizacao Neural",
+            "Natural mantem a exposicao e as cores do jogo. Padrao e Cinematografico dao mais contraste e \
+             escurecem as sombras.")
             .when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_strength" => row("Neural Rendering strength",
-            "Blends the neural picture with the game's own picture in linear light. Lower values keep more of the original lighting.")
+        "neural_rendering_strength" => row("Forca da Renderizacao Neural",
+            "Mistura a imagem do DLSS 5 com a do proprio jogo em luz linear. Valores menores mantem mais da \
+             iluminacao original.")
             .slider().when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_detail" => row("Neural Rendering detail",
-            "Fine surface detail and micro-contrast added by DLSS 5. Lower values reduce sharpening without lowering resolution.")
+        "neural_rendering_detail" => row("Detalhe da Renderizacao Neural",
+            "Detalhe fino de superficie e microcontraste que o DLSS 5 acrescenta. Valores menores dao menos \
+             nitidez sem baixar a resolucao.")
             .slider().when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_local_tone" => row("Neural Rendering local tone",
-            "Local contrast and tone mapping strength applied by DLSS 5 (default 0%). Updates live without recreating the model.")
+        "neural_rendering_local_tone" => row("Tom local do DLSS 5",
+            "Forca do contraste local que o DLSS 5 aplica (padrao 0%). Muda na hora, sem recriar o modelo.")
             .slider().when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_skin_detail" => row("Neural Rendering skin detail",
-            "Detail strength on character skin: Auto follows the model default, or set 0% to 100% live without recreating the model.")
+        "neural_rendering_skin_detail" => row("Pele no DLSS 5",
+            "Forca do detalhe na pele: Automatico segue o modelo, ou escolha de 0% a 100%. Muda na hora, sem \
+             recriar o modelo.")
             .when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_auto_mask" => row("Neural Rendering auto mask",
-            "Lets DLSS 5 automatically mask characters and foreground elements (default on). Updates live.")
+        "neural_rendering_auto_mask" => row("Mascara do DLSS 5",
+            "Deixa o DLSS 5 separar sozinho os personagens e o primeiro plano (ligado por padrao). Muda na hora.")
             .when(|v| v("neural_rendering") > 0.0),
-        "neural_rendering_preset" => row("Neural Rendering preset",
-            "Model variant: Auto lets the driver choose, A is the main model, and B is the lighter, faster model.")
+        "neural_rendering_preset" => row("Preset da Renderizacao Neural",
+            "Variante do modelo: Automatico deixa o driver escolher, A e a principal e B e a mais leve e rapida.")
             .when(|v| v("neural_rendering") > 0.0),
     }
-    SCREEN("Screen") {
-        "display_mode" => row("Display mode", "Alt+Enter switches between them while you play."),
-        "resolution" => row("Resolution",
-            "The game sets this once when it starts. Change it in the launcher before you play."),
-        "frame_rate" => row("Frame rate limit",
-            "A steady lower limit can feel smoother than a higher frame rate that jumps around."),
+    SCREEN("Tela") {
+        "display_mode" => row("Modo de janela", "Alt+Enter alterna entre os dois durante o jogo."),
+        "resolution" => row("Resolucao", "O jogo define isto uma vez, ao abrir. Mude no launcher antes de jogar."),
+        "frame_rate" => row("Limite de quadros",
+            "Um limite menor e estavel pode parecer mais suave que uma taxa maior que fica oscilando."),
     }
-    BRIGHTNESS("Brightness and HDR") {
-        "gamma" => row("Gamma", "Higher values look darker.").slider().when(|v| v("hdr") == 0.0),
-        "hdr" => row("HDR", "Turn on HDR in the Windows display settings first."),
-        "hdr_peak_brightness" => row("Peak brightness",
-            "Set this to your display's maximum brightness. Too high can turn highlights plain white.")
+    BRIGHTNESS("Brilho e HDR") {
+        "gamma" => row("Gama", "Valores maiores ficam mais escuros.").slider().when(|v| v("hdr") == 0.0),
+        "hdr" => row("HDR", "Ligue antes o HDR nas configuracoes de video do Windows."),
+        "hdr_peak_brightness" => row("Brilho de pico do HDR",
+            "Coloque o brilho maximo do seu monitor. Alto demais pode deixar os claros em branco chapado.")
             .slider().when(|v| v("hdr") > 0.0),
-        "hdr_brightness" => row("Picture brightness", "Overall brightness in HDR.").slider().when(|v| v("hdr") > 0.0),
-        "hdr_black_level" => row("Black level", "Lower it for deeper blacks. Raise it if dark areas lose detail.")
+        "hdr_brightness" => row("Brilho do HDR", "Brilho geral da imagem no HDR.").slider().when(|v| v("hdr") > 0.0),
+        "hdr_black_level" => row("Nivel de preto do HDR",
+            "Reduza para pretos mais profundos. Aumente se as areas escuras perderem detalhe.")
             .slider().when(|v| v("hdr") > 0.0),
-        "hdr_paper_white" => row("HUD brightness", "Brightness of the HUD, the menus and these overlays.")
+        "hdr_paper_white" => row("Brilho do HUD em HDR", "Brilho do HUD, dos menus e destes paineis.")
             .slider().when(|v| v("hdr") > 0.0),
         "hdr_tonemap" => row("Curva de tons do HDR",
             "Enrola os altos claros no que o painel mostra. Sem curva, tudo acima do painel vira branco chapado. \
@@ -522,186 +539,198 @@ options! {
             .slider().when(|v| v("hdr") > 0.0 && v("hdr_tonemap") > 0.0),
     }
     CAMERA("Camera") {
-        "first_person" => row("First-person view",
-            "Shows your character's view on foot and in vehicles. \
-             Requires game version 1.0.2.1."),
-        "first_person_fov" => row("First-person field of view",
-            "How wide the view is, measured horizontally at 16:9. Zoom still works.")
+        "first_person" => row("Visao em primeira pessoa",
+            "Mostra a visao do personagem a pe e nos veiculos. So na versao 1.0.2.1 do jogo."),
+        "first_person_fov" => row("Campo de visao (1a pessoa)",
+            "A largura da visao, medida na horizontal em 16:9. O zoom continua funcionando.")
             .slider().when(|v| v("first_person") > 0.0),
     }
-    OVERLAYS("Overlays") {
-        "menu_key" => row("Tecla do menu de ajustes", "Open or close settings. Reset to restore F10."),
-        "first_person_key" => row("First-person key", "Choose Off to free F7 for another action."),
+    OVERLAYS("Paineis na tela") {
+        "menu_key" => row("Tecla do menu de ajustes", "Abre ou fecha os ajustes. Restaurar volta para o F10."),
+        "first_person_key" => row("Tecla da primeira pessoa", "Escolha Desligado para liberar o F7 para outra acao."),
         "perf_overlay" => row("Painel de desempenho",
-            "Show a compact frame rate display or detailed performance statistics."),
+            "Mostra um painel compacto de FPS ou as estatisticas completas de desempenho."),
         "panel_scale" => row("Tamanho do painel de desempenho",
-            "Size of the performance overlay. Large sizes shrink to fit your screen.").slider(),
+            "Tamanho do painel de desempenho. Os tamanhos grandes encolhem para caber na tela.").slider(),
         "panel_key" => row("Tecla do painel de desempenho",
-            "Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut."),
+            "Alterna o painel entre Desligado, Simples e Completo. Escolha Desligado para desativar o atalho."),
         "panel_position" => row("Posicao do painel de desempenho",
-            "Choose which corner of the screen shows the performance overlay."),
+            "Em que canto da tela o painel de desempenho aparece."),
         "menu_scale" => row("Tamanho do menu de ajustes",
-            "Resize the settings menu and its text. The menu stays centered.").slider(),
-        "overlay_opacity" => row("Overlay opacity",
-            "Lower values show more of the game behind the performance overlay, settings and notices. Text stays solid.").slider(),
+            "Muda o tamanho deste menu e do texto dele. O menu continua no centro.").slider(),
+        "overlay_opacity" => row("Opacidade dos paineis",
+            "Valores menores deixam ver mais do jogo atras do painel, dos ajustes e dos avisos. O texto continua \
+             solido.").slider(),
         "perf_alerts" => row("Avisos de desempenho",
-            "Auto warns you when VRAM, memory or shader compilation lowers your FPS. \
-             Always shows what is holding your FPS back at the top of the screen."),
+            "Automatico avisa quando VRAM, memoria ou shaders derrubam o FPS. Sempre mostra no topo da tela o que \
+             esta segurando o FPS."),
     }
     CONTROLLER("Controle") {
-        "left_stick_sensitivity" => row("Left stick sensitivity",
-            "Below 100% also reduces movement speed and steering at full tilt.").slider(),
-        "left_stick_curve" => row("Left stick response", "Quadratic gives finer control near the center of the stick."),
-        "right_stick_sensitivity" => row("Right stick sensitivity",
-            "Below 100% also lowers the top turn speed.").slider(),
-        "right_stick_curve" => row("Right stick response",
-            "Quadratic gives finer control near the center of the stick."),
+        "left_stick_sensitivity" => row("Sensibilidade do analogico esq.",
+            "Abaixo de 100% tambem reduz a velocidade e a direcao com o analogico todo empurrado.").slider(),
+        "left_stick_curve" => row("Curva do analogico esquerdo",
+            "Quadratica da mais controle fino perto do centro do analogico."),
+        "right_stick_sensitivity" => row("Sensibilidade do analogico dir.",
+            "Abaixo de 100% tambem reduz a velocidade maxima de giro da camera.").slider(),
+        "right_stick_curve" => row("Curva do analogico direito",
+            "Quadratica da mais controle fino perto do centro do analogico."),
     }
-    RENDERING("Rendering") {
-        "scaling_mode" => row("Render scale", "Render resolution when upscaling is TAAU.")
+    RENDERING("Renderizacao") {
+        "scaling_mode" => row("Escala de render", "Resolucao em que o jogo desenha quando o upscaler e o TAAU.")
             .slider().when(|v| v("upscaler") == 0.0),
-        "taa" => row("Temporal anti-aliasing",
-            "Smooths jagged edges by blending several frames. Set to 0 to turn it off."),
-        "motion_blur_limit" => row("Motion blur limit", "The longest streak the blur can make.")
+        "taa" => row("Antisserrilhado temporal",
+            "Suaviza as bordas serrilhadas misturando varios quadros. Coloque 0 para desligar."),
+        "motion_blur_limit" => row("Limite do desfoque de movimento", "O rastro mais longo que o desfoque pode fazer.")
             .when(|v| v("motion_blur") > 0.0),
-        "motion_blur_scale" => row("Motion blur strength", "How strong the blur is.")
+        "motion_blur_scale" => row("Escala do desfoque de movimento", "A forca do desfoque.")
             .when(|v| v("motion_blur") > 0.0),
-        "frame_warp_reach" => row("Frame Warp reach",
-            "The most Frame Warp can turn the view in one frame. Above 1.9° the screen edges can blur.")
+        "frame_warp_reach" => row("Alcance do Frame Warp",
+            "O maximo que o Frame Warp gira a visao em um quadro. Acima de 1.9° as bordas da tela podem borrar.")
             .when(|v| v("frame_warp") > 0.0),
-        "sync_interval" => row("Sync interval",
-            "How many display refreshes each frame lasts. Only sets the frame rate when the game's limit is zero."),
+        "sync_interval" => row("Intervalo de sincronia",
+            "Quantas atualizacoes da tela cada quadro dura. So define a taxa de quadros quando o limite do jogo e \
+             zero."),
     }
     SHADOWS("Sombras e ray tracing") {
-        "directional_shadow_quality" => row("Sun shadows", "Quality of the sun's shadows."),
-        "local_shadow_quality" => row("Local light shadows", "Quality of shadows cast by nearby lights."),
-        "rt_directional_shadows" => row("Ray-traced sun shadows", "Quality of ray-traced shadows cast by the sun."),
-        "rt_local_shadows" => row("Ray-traced local shadows", "Quality of ray-traced shadows cast by nearby lights."),
-        "rt_lod_light_shadows" => row("Ray-traced distant lights",
-            "Uses ray tracing for shadows cast by distant lights."),
-        "rt_dynamic_shadows" => row("Ray-traced moving shadows", "Uses ray tracing for shadows of moving objects."),
-        "bvh_quality" => row("Ray-tracing detail",
-            "Quality of the structures the game uses to trace rays through the scene."),
-        "directional_screen_space_shadow_quality" => row("On-screen sun shadows",
-            "Quality of sun shadows calculated from what is visible on screen."),
-        "world_height_shadow_quality" => row("Terrain shadows",
-            "Quality of shadows calculated from the height of the terrain."),
-        "shadow_alpha_shadow_quality" => row("See-through shadows", "Quality of shadows cast by see-through surfaces."),
-        "shadow_alpha_tinted_shadows" => row("Tinted shadows", "Lets see-through surfaces tint their shadows."),
-        "shadow_grass_shadows" => row("Grass shadows", "Quality of shadows cast by grass."),
-        "shadow_long_shadows" => row("Long shadows", "Lets objects cast long shadows."),
-        "shadow_particle_shadows" => row("Particle shadows", "Lets particles cast shadows."),
-        "shadow_soft_shadows" => row("Soft shadows", "Quality of the soft edges of shadows."),
+        "directional_shadow_quality" => row("Sombras do sol", "Qualidade das sombras do sol."),
+        "local_shadow_quality" => row("Sombras das luzes locais", "Qualidade das sombras das luzes proximas."),
+        "rt_directional_shadows" => row("Sombras do sol em ray tracing",
+            "Qualidade das sombras do sol feitas com ray tracing."),
+        "rt_local_shadows" => row("Sombras locais em ray tracing",
+            "Qualidade das sombras das luzes proximas feitas com ray tracing."),
+        "rt_lod_light_shadows" => row("Luzes distantes em ray tracing",
+            "Usa ray tracing nas sombras das luzes distantes."),
+        "rt_dynamic_shadows" => row("Sombras moveis em ray tracing",
+            "Usa ray tracing nas sombras de objetos em movimento."),
+        "bvh_quality" => row("Detalhe do ray tracing",
+            "Qualidade das estruturas que o jogo usa para tracar raios pela cena."),
+        "directional_screen_space_shadow_quality" => row("Sombras do sol na tela",
+            "Qualidade das sombras do sol calculadas a partir do que aparece na tela."),
+        "world_height_shadow_quality" => row("Sombras do terreno",
+            "Qualidade das sombras calculadas pela altura do terreno."),
+        "shadow_alpha_shadow_quality" => row("Sombras de transparencias",
+            "Qualidade das sombras de superficies transparentes."),
+        "shadow_alpha_tinted_shadows" => row("Sombras coloridas",
+            "Deixa as superficies transparentes colorirem as sombras delas."),
+        "shadow_grass_shadows" => row("Sombras da grama", "Qualidade das sombras da grama."),
+        "shadow_long_shadows" => row("Sombras longas", "Deixa os objetos fazerem sombras longas."),
+        "shadow_particle_shadows" => row("Sombras das particulas", "Deixa as particulas fazerem sombra."),
+        "shadow_soft_shadows" => row("Sombras suaves", "Qualidade das bordas suaves das sombras."),
     }
     LIGHTING("Iluminacao e nevoa") {
-        "global_illumination_quality" => row("Global illumination", "Quality of light that bounces off surfaces."),
-        "volumetrics_quality" => row("Nevoa e feixes de luz", "Quality of effects such as fog and shafts of light."),
-        "lighting_quality" => row("Lighting", "Quality of the lighting in the scene."),
-        "volumetrics_lighting_quality" => row("Fog lighting",
-            "Quality of the lighting in fog and other effects in the air."),
-        "volumetrics_raymarch_resolution_unclamped" => row("Uncapped fog resolution",
-            "Removes the resolution limit when tracing light through fog and similar effects."),
-        "alpha_transmission" => row("Light through thin surfaces",
-            "Quality of light passing through leaves, cloth and other thin surfaces."),
+        "global_illumination_quality" => row("Iluminacao global", "Qualidade da luz que rebate nas superficies."),
+        "volumetrics_quality" => row("Nevoa e feixes de luz", "Qualidade de efeitos como nevoa e feixes de luz."),
+        "lighting_quality" => row("Iluminacao", "Qualidade da iluminacao da cena."),
+        "volumetrics_lighting_quality" => row("Iluminacao da nevoa",
+            "Qualidade da luz na nevoa e em outros efeitos no ar."),
+        "volumetrics_raymarch_resolution_unclamped" => row("Nevoa sem limite de resolucao",
+            "Tira o limite de resolucao ao tracar a luz na nevoa e em efeitos parecidos."),
+        "alpha_transmission" => row("Luz por superficies finas",
+            "Qualidade da luz que atravessa folhas, tecidos e outras superficies finas."),
         "subsurface_scatter_quality" => row("Luz sob a pele",
-            "Quality of light scattered just below surfaces such as skin."),
-        "lens_flares_screen_res_div_exponent" => row("Lens flare resolution",
-            "Resolution of lens flares as a fraction of the screen size.").reverse(),
-        "timecycle_quality" => row("Time of day",
-            "Quality of lighting and other effects that change with the time of day."),
+            "Qualidade da luz espalhada logo abaixo de superficies como a pele."),
+        "lens_flares_screen_res_div_exponent" => row("Resolucao do reflexo de lente",
+            "Resolucao dos reflexos de lente, como fracao do tamanho da tela.").reverse(),
+        "timecycle_quality" => row("Hora do dia", "Qualidade da luz e de outros efeitos que mudam com a hora do dia."),
     }
     WATER("Agua e reflexos") {
-        "water_quality" => row("Water", "Quality of the water in the scene."),
-        "reflection_quality" => row("Reflections", "Quality of reflections."),
-        "mirror_quality" => row("Mirrors", "Quality of reflections in mirrors."),
-        "water_lighting_quality" => row("Water lighting", "Quality of the lighting on water."),
-        "water_reflection_res_x" => row("Water reflection width", "Width of the reflection on water, in pixels."),
-        "water_reflection_res_y" => row("Water reflection height", "Height of the reflection on water, in pixels."),
-        "water_reflection_ssr" => row("On-screen reflections on water",
-            "Uses what is visible on screen to draw reflections on water."),
-        "water_simulation_quality" => row("Water movement", "Quality of the water simulation."),
-        "water_surface_wave_sim_quality" => row("Surface waves", "Quality of waves on the surface of the water."),
-        "water_tessellation_quality" => row("Water surface detail",
-            "How finely the game divides the water surface into shapes."),
+        "water_quality" => row("Agua", "Qualidade da agua da cena."),
+        "reflection_quality" => row("Reflexos", "Qualidade dos reflexos."),
+        "mirror_quality" => row("Espelhos", "Qualidade dos reflexos nos espelhos."),
+        "water_lighting_quality" => row("Iluminacao da agua", "Qualidade da luz na agua."),
+        "water_reflection_res_x" => row("Largura do reflexo na agua", "Largura do reflexo na agua, em pixels."),
+        "water_reflection_res_y" => row("Altura do reflexo na agua", "Altura do reflexo na agua, em pixels."),
+        "water_reflection_ssr" => row("Reflexos da tela na agua",
+            "Usa o que aparece na tela para desenhar os reflexos na agua."),
+        "water_simulation_quality" => row("Movimento da agua", "Qualidade da simulacao da agua."),
+        "water_surface_wave_sim_quality" => row("Ondas da superficie", "Qualidade das ondas na superficie da agua."),
+        "water_tessellation_quality" => row("Detalhe da superficie da agua",
+            "O quanto o jogo divide a superficie da agua em partes menores."),
         "ssro_sample_count" => row("Amostras de reflexo e sombreamento",
-            "How many samples the game takes from the screen for reflections and shading where light is blocked."),
+            "Quantas amostras da tela o jogo usa para os reflexos e para o sombreado onde a luz nao chega."),
     }
     TEXTURES("Texturas e distancia") {
-        "grass_lod" => row("Grass distance", "How far away grass keeps its detail.").slider(),
-        "lod_scale" => row("Object distance", "How far away objects keep their detail.").slider(),
-        "tex_lod_scale_global" => row("Texture distance", "How far away textures keep their detail.").slider(),
-        "tex_lod_scale_mat_high" => row("High-detail material distance",
-            "How far away textures on high-detail materials keep their detail.").slider(),
-        "tex_lod_scale_mat_med" => row("Medium-detail material distance",
-            "How far away textures on medium-detail materials keep their detail.").slider(),
-        "tex_lod_scale_mat_low" => row("Low-detail material distance",
-            "How far away textures on low-detail materials keep their detail.").slider(),
-        "tex_lod_scale_buildings" => row("Building texture distance",
-            "How far away building textures keep their detail.").slider(),
-        "tex_lod_scale_objects" => row("Object texture distance",
-            "How far away object textures keep their detail.").slider(),
-        "tex_lod_scale_hd" => row("Detailed model texture distance",
-            "How far away textures on high-detail models keep their detail.").slider(),
-        "tex_lod_scale_orphan_hd" => row("Standalone model texture distance",
-            "How far away textures keep their detail on high-detail models without a parent model.").slider(),
-        "tex_lod_scale_lod" => row("Distant model textures",
-            "How far away textures on distant models keep their detail.").slider(),
-        "tex_lod_scale_slod1" => row("Far model textures, level 1",
-            "How far away textures keep their detail on the first level of far models.").slider(),
-        "tex_lod_scale_slod2" => row("Far model textures, level 2",
-            "How far away textures keep their detail on the second level of far models.").slider(),
-        "tex_lod_scale_slod3" => row("Far model textures, level 3",
-            "How far away textures keep their detail on the third level of far models.").slider(),
-        "tex_lod_scale_slod4" => row("Far model textures, level 4",
-            "How far away textures keep their detail on the fourth level of far models.").slider(),
+        "grass_lod" => row("Distancia da grama", "Ate onde a grama mantem o detalhe.").slider(),
+        "lod_scale" => row("Distancia dos objetos", "Ate onde os objetos mantem o detalhe.").slider(),
+        "tex_lod_scale_global" => row("Distancia das texturas", "Ate onde as texturas mantem o detalhe.").slider(),
+        "tex_lod_scale_mat_high" => row("Texturas: material detalhado",
+            "Ate onde as texturas de materiais de detalhe alto mantem o detalhe.").slider(),
+        "tex_lod_scale_mat_med" => row("Texturas: material medio",
+            "Ate onde as texturas de materiais de detalhe medio mantem o detalhe.").slider(),
+        "tex_lod_scale_mat_low" => row("Texturas: material simples",
+            "Ate onde as texturas de materiais de detalhe baixo mantem o detalhe.").slider(),
+        "tex_lod_scale_buildings" => row("Texturas: predios",
+            "Ate onde as texturas dos predios mantem o detalhe.").slider(),
+        "tex_lod_scale_objects" => row("Texturas: objetos",
+            "Ate onde as texturas dos objetos mantem o detalhe.").slider(),
+        "tex_lod_scale_hd" => row("Texturas: modelos detalhados",
+            "Ate onde as texturas de modelos de detalhe alto mantem o detalhe.").slider(),
+        "tex_lod_scale_orphan_hd" => row("Texturas: modelos avulsos",
+            "Ate onde as texturas mantem o detalhe em modelos detalhados que nao tem um modelo pai.").slider(),
+        "tex_lod_scale_lod" => row("Texturas: modelos distantes",
+            "Ate onde as texturas de modelos distantes mantem o detalhe.").slider(),
+        "tex_lod_scale_slod1" => row("Texturas: bem longe, nivel 1",
+            "Ate onde as texturas mantem o detalhe no primeiro nivel dos modelos bem distantes.").slider(),
+        "tex_lod_scale_slod2" => row("Texturas: bem longe, nivel 2",
+            "Ate onde as texturas mantem o detalhe no segundo nivel dos modelos bem distantes.").slider(),
+        "tex_lod_scale_slod3" => row("Texturas: bem longe, nivel 3",
+            "Ate onde as texturas mantem o detalhe no terceiro nivel dos modelos bem distantes.").slider(),
+        "tex_lod_scale_slod4" => row("Texturas: bem longe, nivel 4",
+            "Ate onde as texturas mantem o detalhe no quarto nivel dos modelos bem distantes.").slider(),
         "texture_quality" => row("Qualidade de textura do motor",
-            "No part of the game is known to read this texture quality setting."),
-        "texture_streaming_quality" => row("Texture streaming",
-            "Quality of texture loading as you move through the world."),
-        "max_tex_upgrades_per_frame" => row("Texture upgrades per frame",
-            "How many textures can switch to a higher level of detail in one frame."),
-        "manual_mip_bias" => row("Texture detail bias",
-            "Negative values sharpen textures and positive values soften them.").reverse(),
-        "decoration_resolution_shift" => row("Decoration texture resolution",
-            "Resolution of decoration textures as a fraction of their full size.").reverse(),
-        "small_cull_threshold" => row("Small object cutoff",
-            "Objects smaller than this are hidden, so lower values keep more objects visible.").reverse(),
-        "imposter_quality" => row("Distant stand-ins", "Quality of the flat images that stand in for distant objects."),
-        "sharpen_intensity" => row("Engine sharpening",
-            "No part of the game is known to read this extra sharpening strength.").slider(),
+            "Nenhuma parte conhecida do jogo le este ajuste de qualidade de textura."),
+        "texture_streaming_quality" => row("Carregamento de texturas",
+            "Qualidade do carregamento de texturas enquanto voce anda pelo mundo."),
+        "max_tex_upgrades_per_frame" => row("Melhorias de textura por quadro",
+            "Quantas texturas podem subir de nivel de detalhe em um quadro."),
+        "manual_mip_bias" => row("Vies de detalhe das texturas",
+            "Valores negativos deixam as texturas mais nitidas e os positivos, mais suaves.").reverse(),
+        "decoration_resolution_shift" => row("Resolucao das decoracoes",
+            "Resolucao das texturas de decoracao, como fracao do tamanho cheio.").reverse(),
+        "small_cull_threshold" => row("Corte de objetos pequenos",
+            "Objetos menores que isto somem, entao valores menores mantem mais objetos visiveis.").reverse(),
+        "imposter_quality" => row("Substitutos distantes",
+            "Qualidade das imagens planas que ficam no lugar de objetos distantes."),
+        "sharpen_intensity" => row("Nitidez do motor",
+            "Nenhuma parte conhecida do jogo le esta forca extra de nitidez.").slider(),
     }
-    WORLD("World, vehicles and people") {
-        "particle_quality" => row("Particles", "Quality of particles such as smoke, sparks and dust."),
-        "tree_quality" => row("Trees", "Quality of the trees in the scene."),
-        "vehicle_hd_count" => row("High-detail vehicles",
-            "How many vehicles can appear in high detail at once.").slider(),
-        "vehicle_lod_bias" => row("Vehicle detail bias", "Adjusts the level of detail the game chooses for vehicles."),
-        "vehicle_max_texture_quality" => row("Vehicle texture limit", "Highest texture quality allowed for vehicles."),
-        "damage_models_enabled" => row("Damage models", "Shows damage to vehicles and objects."),
-        "ped_max_texture_quality" => row("Character texture limit", "Highest texture quality allowed for people."),
-        "ped_prop_max_texture_quality" => row("Accessory texture limit",
-            "Highest texture quality allowed for people's accessories."),
-        "weapon_max_texture_quality" => row("Weapon texture limit", "Highest texture quality allowed for weapons."),
-        "hair_gpu_memory_budget" => row("Hair memory budget", "How much GPU memory the game sets aside for hair."),
-        "hair_simulation_quality" => row("Hair movement", "Quality of the hair simulation."),
-        "fur_display_quality" => row("Fur", "Quality of the fur the game draws."),
-        "tree_tessellation_enabled" => row("Extra tree geometry",
-            "Divides tree surfaces into smaller shapes for finer detail."),
-        "tessellation" => row("Surface detail", "How finely the game divides surfaces into smaller shapes."),
-        "pom_quality" => row("Surface depth", "Quality of the depth effect that makes flat textures look uneven."),
-        "decal_quality" => row("Decals", "Quality of markings applied to surfaces."),
-        "deepsurface_quality" => row("Snow, mud and sand",
-            "Quality of surfaces that change shape, such as snow, mud and sand."),
-        "map_msaa" => row("Smooth map edges", "Uses multiple samples per pixel to smooth edges on the map."),
-        "vrs_enabled" => row("Variable-rate shading",
-            "Lets the GPU shade different parts of the picture at different levels of detail."),
-        "async_compute_enabled" => row("Asynchronous compute",
-            "Lets the game send calculations to a separate GPU queue."),
-        "transfer_queues_enabled" => row("Transfer queues", "Lets the game use separate queues for data transfers."),
-        "desired_fps" => row("Desired frame rate",
-            "No part of the game is known to read this second frame rate setting."),
-        "graphics_quality_preset" => row("Engine graphics preset",
-            "No part of the game is known to read this graphics preset number."),
+    WORLD("Mundo, veiculos e pessoas") {
+        "particle_quality" => row("Particulas", "Qualidade de particulas como fumaca, faiscas e poeira."),
+        "tree_quality" => row("Arvores", "Qualidade das arvores da cena."),
+        "vehicle_hd_count" => row("Veiculos em detalhe alto",
+            "Quantos veiculos podem aparecer em detalhe alto ao mesmo tempo.").slider(),
+        "vehicle_lod_bias" => row("Vies de detalhe dos veiculos",
+            "Ajusta o nivel de detalhe que o jogo escolhe para os veiculos."),
+        "vehicle_max_texture_quality" => row("Limite de textura: veiculos",
+            "A maior qualidade de textura permitida nos veiculos."),
+        "damage_models_enabled" => row("Modelos de dano", "Mostra o dano em veiculos e objetos."),
+        "ped_max_texture_quality" => row("Limite de textura: pessoas",
+            "A maior qualidade de textura permitida nas pessoas."),
+        "ped_prop_max_texture_quality" => row("Limite de textura: acessorios",
+            "A maior qualidade de textura permitida nos acessorios das pessoas."),
+        "weapon_max_texture_quality" => row("Limite de textura: armas",
+            "A maior qualidade de textura permitida nas armas."),
+        "hair_gpu_memory_budget" => row("Memoria do cabelo", "Quanta memoria da placa o jogo reserva para o cabelo."),
+        "hair_simulation_quality" => row("Movimento do cabelo", "Qualidade da simulacao do cabelo."),
+        "fur_display_quality" => row("Pelos", "Qualidade dos pelos que o jogo desenha."),
+        "tree_tessellation_enabled" => row("Geometria extra nas arvores",
+            "Divide a superficie das arvores em partes menores para um detalhe mais fino."),
+        "tessellation" => row("Detalhe das superficies", "O quanto o jogo divide as superficies em partes menores."),
+        "pom_quality" => row("Relevo das superficies", "Qualidade do efeito que da profundidade a texturas planas."),
+        "decal_quality" => row("Marcas nas superficies", "Qualidade das marcas aplicadas nas superficies."),
+        "deepsurface_quality" => row("Neve, lama e areia",
+            "Qualidade das superficies que mudam de forma, como neve, lama e areia."),
+        "map_msaa" => row("Bordas suaves no mapa", "Usa varias amostras por pixel para suavizar as bordas do mapa."),
+        "vrs_enabled" => row("Sombreamento variavel (VRS)",
+            "Deixa a placa desenhar partes da imagem com niveis diferentes de detalhe."),
+        "async_compute_enabled" => row("Computacao assincrona",
+            "Deixa o jogo mandar calculos para uma fila separada da placa."),
+        "transfer_queues_enabled" => row("Filas de transferencia",
+            "Deixa o jogo usar filas separadas para mover dados."),
+        "desired_fps" => row("Taxa de quadros desejada",
+            "Nenhuma parte conhecida do jogo le este segundo ajuste de taxa de quadros."),
+        "graphics_quality_preset" => row("Preset grafico do motor",
+            "Nenhuma parte conhecida do jogo le este numero de preset grafico."),
     }
 }
 
@@ -719,6 +748,8 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
     Cow::Borrowed(match (key, text) {
         ("panel_key", "pageup") => "Page Up",
         ("controller_connection", "usb") => "USB",
+        ("panel_key" | "menu_key" | "first_person_key", "off") => "Desligado",
+        (key, "off") if key.starts_with("controller_edge_") => "Desligado",
         (key, _) if key.starts_with("controller_edge_") => return capital(text).into(),
         ("panel_key", "pagedown") => "Page Down",
         ("panel_key", "scrolllock") => "Scroll Lock",
@@ -734,6 +765,7 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         ("panel_position", "bottom-right") => "Canto inferior direito",
         ("upscaler", "off") => "TAAU",
         ("upscaler_sharpening", "1") => "1.0",
+        ("texture_detail", "full") => "Cheio",
         ("texture_detail", "1 level down") => "Metade",
         ("texture_detail", "2 levels down") => "Um quarto",
         ("decoration_resolution_shift" | "lens_flares_screen_res_div_exponent", shift) => match shift {
@@ -840,9 +872,14 @@ mod tests {
     use super::*;
     use super::super::controls;
 
+    /// Kept out of F10 on purpose: it writes what `texture_sharpness` writes, so
+    /// only `settings.ini` and `LARP_TEXTURE_BIAS` set it.
+    const NOT_IN_F10: &[&str] = &["texture_bias"];
+
     /// Every setting and control there is.
     fn all() -> Vec<Item> {
         let mut all: Vec<_> = definitions()
+            .filter(|s| !NOT_IN_F10.contains(&s.key))
             .filter(|s| (!s.at_launch() && !s.ini_only()) || s.key == "resolution")
             .filter(|s| !s.key.starts_with("controller_remap_"))
             .map(|s| Item::Option(s.key))
@@ -949,13 +986,13 @@ mod tests {
         for (at, a) in PAD_ACTIONS.iter().enumerate() {
             assert!(a.button < 16);
             let twice = PAD_ACTIONS[..at].iter().any(|b| b.set == a.set && b.button == a.button);
-            assert_eq!(twice, a.words.label == "Swim faster", "{}", a.words.label);
+            assert_eq!(twice, a.words.label == "Nadar mais rapido", "{}", a.words.label);
         }
         // "Aircraft bumper yaw" moves an aircraft's yaw and fire, nothing else.
         let moved: Vec<_> = PAD_ACTIONS.iter().map(|a| (a, a.with_bumper_yaw()))
             .filter(|(a, b)| a.button != b.button).map(|(a, b)| (a.set, a.words.label, b.button)).collect();
         let fly = Some(Set::Fly);
-        assert_eq!(moved, [(fly, "Yaw left", 4), (fly, "Yaw right", 5), (fly, "Fire", 0)]);
+        assert_eq!(moved, [(fly, "Girar para a esquerda", 4), (fly, "Girar para a direita", 5), (fly, "Atirar", 0)]);
         assert_eq!(groups(Tab::Controller).iter().map(|g| g.title).collect::<Vec<_>>(),
             ["A pe", "Combate", "Dirigindo", "Voando", "Barcos e natacao", "Telefone e menus", "DualSense Edge", "Padroes"]);
         assert_eq!(choice("controller_speaker", "on"), "So no controle");
@@ -997,17 +1034,17 @@ mod tests {
         assert_eq!(steps("texture_detail"), ["Um quarto", "Metade", "Cheio"]);
         assert_eq!(steps("texture_sharpness"), ["Desligado", "Suave", "Nitida"]);
         assert_eq!(steps("upscaler_mode"), [
-            "Desempenho ultra", "Desempenho", "Balanced", "Qualidade", "Qualidade ultra", "Native",
+            "Desempenho ultra", "Desempenho", "Equilibrado", "Qualidade", "Qualidade ultra", "Nativo",
         ]);
         assert_eq!(steps("neural_rendering_scale"), ["25%", "50%", "75%", "100%"]);
         assert_eq!(steps("neural_rendering_passes"), ["1x", "2x", "3x"]);
-        assert_eq!(steps("neural_rendering_style"), ["Natural", "Standard", "Cinematic"]);
+        assert_eq!(steps("neural_rendering_style"), ["Natural", "Padrao", "Cinematografico"]);
         assert_eq!(steps("neural_rendering_strength"), ["20%", "40%", "60%", "80%", "100%"]);
         assert_eq!(steps("neural_rendering_skin_detail"), ["Automatico", "0%", "25%", "50%", "75%", "100%"]);
         assert_eq!(steps("neural_rendering_auto_mask"), ["Desligado", "Ligado"]);
         assert_eq!(steps("panel_key"), [
             "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F11", "F12", "Insert",
-            "Home", "End", "Page Up", "Page Down", "Pause", "Scroll Lock", "Print Screen", "Off",
+            "Home", "End", "Page Up", "Page Down", "Pause", "Scroll Lock", "Print Screen", "Desligado",
         ]);
         assert_eq!(steps("perf_alerts"), ["Desligado", "Automatico", "Sempre"]);
         assert_eq!(steps("display_mode"), ["Em janela", "Sem borda"]);
@@ -1027,6 +1064,7 @@ mod tests {
             ("upscaler_sharpening", "upscaler", true),
             ("scaling_mode", "upscaler", false),
             ("frame_generator", "frame_generation", true),
+            ("fg_hud_sharp", "frame_generation", true),
             ("gamma", "hdr", false),
             ("hdr_peak_brightness", "hdr", true),
             ("hdr_brightness", "hdr", true),

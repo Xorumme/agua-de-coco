@@ -1,5 +1,5 @@
 /* ============================================================================
- * VODKA Launcher Design Tokens
+ * Agua de Coco Launcher Design Tokens
  * ----------------------------------------------------------------------------
  * Edit any block below (or use the in-app Palette Studio) to re-skin the
  * entire desktop launcher. Every surface, border, ink, control, and status
@@ -23,6 +23,24 @@
  * ============================================================================ */
 
 :root,
+:root[data-theme="praia"] {
+  color-scheme: dark;
+  --bg: #05161a;
+  --bg-elevated: #0a2229;
+  --surface: #0f2f38;
+  --surface-hover: #164049;
+  --border: #1d4f5c;
+  --border-strong: #2f7d8c;
+  --fg: #f2fbfc;
+  --fg-muted: #a8ccd4;
+  --fg-subtle: #6f97a1;
+  --accent: #1fd6c4;
+  --accent-fg: #04191b;
+  --ok: #4ade80;
+  --warn: #ffc861;
+  --danger: #ff6b6b;
+}
+
 :root[data-theme="ember"] {
   color-scheme: dark;
   --bg: #0c0b0a;
@@ -129,24 +147,6 @@
   --ok: #34e0b8;
   --warn: #ffd166;
   --danger: #ff4f79;
-}
-
-:root[data-theme="praia"] {
-  color-scheme: dark;
-  --bg: #05161a;
-  --bg-elevated: #0a2229;
-  --surface: #0f2f38;
-  --surface-hover: #164049;
-  --border: #1d4f5c;
-  --border-strong: #2f7d8c;
-  --fg: #f2fbfc;
-  --fg-muted: #a8ccd4;
-  --fg-subtle: #6f97a1;
-  --accent: #1fd6c4;
-  --accent-fg: #04191b;
-  --ok: #4ade80;
-  --warn: #ffc861;
-  --danger: #ff6b6b;
 }
 
 /* Earlier palettes still used by saved configurations. */

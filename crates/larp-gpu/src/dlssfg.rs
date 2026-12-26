@@ -330,9 +330,9 @@ fn unavailable_status(why: &str) -> String {
         .strip_prefix("DLSS: ")
         .and_then(|s| s.strip_prefix(crate::streamline::SUPPORT_RESULT))
     {
-        return format!("DLSS error {reason}.");
+        return format!("Erro do DLSS: {reason}.");
     }
-    format!("Not there: {why}.")
+    format!("Indisponivel: {why}.")
 }
 
 /// For the settings menu: how frame generation stands against what was
@@ -355,7 +355,7 @@ pub fn status() -> String {
         return String::new();
     }
     if ASKED_GENERATOR.load(Relaxed) == 3 {
-        return "XeSS frame generation is unavailable. Enable it at startup with libxess_fg.dll and libxell.dll installed.".to_owned();
+        return "A geracao de quadros XeSS nao esta disponivel. Ela liga na abertura, com libxess_fg.dll e libxell.dll instalados.".to_owned();
     }
     let (generator, most) = match offered() {
         Ok(found) => found,
@@ -364,7 +364,7 @@ pub fn status() -> String {
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
     if !crate::dlss::on() {
-        return "Needs the layer's upscaler (DLSS or FSR) on.".to_owned();
+        return "Precisa do DLSS ligado em Upscaler.".to_owned();
     }
     let count = asked.min(most);
     let active = (running(), generated_each()) == (Some(generator), count);
@@ -372,12 +372,12 @@ pub fn status() -> String {
         return dlss_status(asked, most, active.then(|| SL_PRESENTS.load(Relaxed)));
     }
     let mut said = if active {
-        format!("DLSS generates {count} to each frame ({}x).", count + 1)
+        format!("O DLSS gera {count} por quadro ({}x).", count + 1)
     } else {
-        format!("{}: taken at the title's next present.", generator.name())
+        format!("{}: entra no proximo quadro do jogo.", generator.name())
     };
     if asked > most {
-        said.push_str(&format!(" Its most is {}x.", most + 1));
+        said.push_str(&format!(" O maximo dele e {}x.", most + 1));
     }
     said
 }
@@ -2035,18 +2035,18 @@ fn forget_streamline() {
 fn dlss_status(asked: u32, most: u32, recent: Option<u64>) -> String {
     let configured = asked.min(most) + 1;
     let mut said = match recent {
-        None => "DLSS: taken at the title's next present.".to_owned(),
-        Some(0) => format!("DLSS {configured}x configured, waiting for samples."),
+        None => "DLSS: entra no proximo quadro do jogo.".to_owned(),
+        Some(0) => format!("DLSS em {configured}x, esperando a primeira medida."),
         Some(history) => {
             let counts = history.to_ne_bytes();
             let samples = counts.iter().filter(|&&n| n != 0).count();
             let shown: u32 = counts.into_iter().map(u32::from).sum();
             let average = f64::from(shown) / samples as f64;
-            format!("DLSS {configured}x configured, recent average {average:.1}x.")
+            format!("DLSS em {configured}x, media recente {average:.1}x.")
         }
     };
     if asked > most {
-        said.push_str(&format!(" {}x requested, cap {}x.", asked + 1, most + 1));
+        said.push_str(&format!(" Pedido {}x, maximo {}x.", asked + 1, most + 1));
     }
     said
 }
@@ -3120,12 +3120,12 @@ mod tests {
         for code in [2, 3, 4, 6, 7, 42, i32::MIN, i32::MAX] {
             let why = format!("DLSS: {}", crate::streamline::support_error(code));
             let text = super::unavailable_status(&why);
-            assert!(text.starts_with(&format!("DLSS error {code} - ")));
+            assert!(text.starts_with(&format!("Erro do DLSS: {code} - ")));
             assert!(text.chars().count() <= 74, "{text}");
             assert!(super::unavailable_status(&format!("{why}; FSR: missing")).ends_with("; FSR: missing."));
         }
         for why in ["FSR: missing", "DLSS: no camera", "DLSS: no camera; FSR: missing"] {
-            assert_eq!(super::unavailable_status(why), format!("Not there: {why}."));
+            assert_eq!(super::unavailable_status(why), format!("Indisponivel: {why}."));
         }
     }
 
@@ -3230,17 +3230,17 @@ mod tests {
 
     #[test]
     fn dlss_status_separates_configured_and_reported_frames() {
-        assert_eq!(dlss_status(3, 1, None), "DLSS: taken at the title's next present. 4x requested, cap 2x.");
+        assert_eq!(dlss_status(3, 1, None), "DLSS: entra no proximo quadro do jogo. Pedido 4x, maximo 2x.");
         let mut seen = 0;
-        assert!(dlss_status(1, 3, Some(seen)).contains("waiting for samples"));
+        assert!(dlss_status(1, 3, Some(seen)).contains("esperando a primeira medida"));
         // A reported 1 stays 1 even during F9's five-present grace period.
         for _ in 0..5 {
             seen = recent_presents(seen, true, Some((0, 1, 1)));
         }
-        assert_eq!(dlss_status(1, 3, Some(seen)), "DLSS 2x configured, recent average 1.0x.");
+        assert_eq!(dlss_status(1, 3, Some(seen)), "DLSS em 2x, media recente 1.0x.");
         assert_eq!(
             dlss_status(3, 1, Some(seen)),
-            "DLSS 2x configured, recent average 1.0x. 4x requested, cap 2x."
+            "DLSS em 2x, media recente 1.0x. Pedido 4x, maximo 2x."
         );
         for _ in 0..4 {
             seen = recent_presents(seen, true, Some((0, 2, 1)));

@@ -657,12 +657,12 @@ pub(crate) fn support_error(result: i32) -> String {
     // Streamline v2.14.16, sl_result.h. This check runs before the driver
     // reports a maximum multiplier. A failure here says nothing about 4x.
     let advice = match result {
-        2 => "Update the NVIDIA driver and relaunch the game",
-        3 => "Update Windows and restart the PC",
-        4 => "Enable hardware-accelerated GPU scheduling and reboot",
-        6 => "No supported GPU found. Check the selected GPU and driver",
-        7 => "Selected GPU unsupported. Verify the GPU in launcher.log",
-        _ => "Check the Streamline details in launcher.log",
+        2 => "Atualize o driver NVIDIA e abra o jogo de novo",
+        3 => "Atualize o Windows e reinicie o PC",
+        4 => "Ligue o agendamento de GPU no Windows e reinicie o PC",
+        6 => "Nenhuma placa compativel. Confira a placa e o driver",
+        7 => "Placa sem suporte. Confira no log qual placa foi usada",
+        _ => "O log tem os detalhes do Streamline",
     };
     format!("{SUPPORT_RESULT}{result} - {advice}")
 }
@@ -1467,17 +1467,17 @@ mod tests {
     #[test]
     fn support_error_keeps_the_probe_result_and_only_its_remedy() {
         for (code, hint) in [
-            (2, "NVIDIA driver"),
-            (3, "Update Windows"),
-            (4, "hardware-accelerated GPU scheduling"),
-            (6, "No supported GPU"),
-            (7, "Selected GPU unsupported"),
-            (123, "launcher.log"),
+            (2, "driver NVIDIA"),
+            (3, "Atualize o Windows"),
+            (4, "agendamento de GPU"),
+            (6, "Nenhuma placa compativel"),
+            (7, "Placa sem suporte"),
+            (123, "O log tem"),
         ] {
             let reason = super::support_error(code);
             assert!(reason.starts_with(&format!("slIsFeatureSupported result {code} - ")));
             assert!(reason.contains(hint));
-            assert_eq!(reason.contains("GPU scheduling"), code == 4);
+            assert_eq!(reason.contains("agendamento de GPU"), code == 4);
         }
     }
 

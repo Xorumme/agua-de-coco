@@ -111,7 +111,8 @@ export function renderFitBar(fit: ConfigFit, open = false): string {
 // Turn optional extras off, then try a smaller texture adjustment, before changing profiles.
 // Keep the tier and frame generation whenever possible and commit the whole trim as one undoable settings batch.
 function lowerTier(fit: ConfigFit) {
-  const presets = graphicsPresets()
+  // Agua de Coco's own mix is not a step of this ladder: it is trimmed one setting at a time.
+  const presets = graphicsPresets().filter(({ id }) => id !== 'coco')
   const active = presets.findIndex(matchesPreset)
   const profile = activeConsoleProfile()
   if (active < 0 && profile !== 'ps5-pro') return undefined // Custom: use granular trims.

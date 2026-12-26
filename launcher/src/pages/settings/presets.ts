@@ -77,7 +77,7 @@ export function presetControls(compact: boolean) {
   const pending = state.hardwarePending || !state.settingsLoaded
   const restore = !pending && current && customPreset()
   const buttons = presets.map(item => {
-    const art = compact ? '' : `<canvas width="264" height="264" data-art="${item.id}" aria-hidden="true"></canvas>`
+    const art = compact ? '' : `<img src="/brand/coco-contorno.svg" width="64" height="64" alt="" draggable="false" data-art="${item.id}">`
     return `<button type="button" class="${compact ? 'seg-btn' : 'look'}" role="radio" id="graphics-${item.id}"
       data-action="graphics-preset" data-profile="${item.id}" title="${tx(item.hint)}" aria-checked="${item === current}"
       tabindex="${item === entry ? 0 : -1}"${pending ? ' disabled' : ''}>${art}<span>${tx(item.label)}</span></button>`

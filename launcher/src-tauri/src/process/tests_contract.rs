@@ -8,10 +8,10 @@ fn fixture(root: &Path) -> Config {
     fs::create_dir_all(&game).unwrap();
     fs::create_dir_all(root.join("shader-replace")).unwrap();
     fs::write(game.join(GAME_EXE), "").unwrap();
-    fs::write(root.join("vodka.exe"), "").unwrap();
+    fs::write(root.join("aguadecoco.exe"), "").unwrap();
     Config {
         paths: config::Paths {
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             game_dir: game,
             cache_dir: root.join("warm cache"),
             data_dir: root.join("profile"),
@@ -43,6 +43,8 @@ fn basic() -> Env {
         ("LARP_CACHE_DIR", "@/warm cache"),
         ("LARP_DATA_DIR", "@/profile"),
         ("LARP_GAME_DIR", "@/game $ 雪"),
+        // Left to the core on Windows, which finds it beside itself.
+        #[cfg(not(windows))]
         ("LARP_SHADER_REPLACE", "@/shader-replace"),
     ])
 }
@@ -52,7 +54,9 @@ fn shared() -> Env {
     env.extend([
         ("LARP_DLSS_PATH", "@/dlss"),
         ("LARP_FSR_PATH", "@/fsr"),
+        #[cfg(not(windows))]
         ("LARP_RT", "hardware"),
+        #[cfg(not(windows))]
         ("LARP_ULTRAWIDE", "0"),
         ("LARP_XESS_PATH", "@/xess"),
     ]);
@@ -65,14 +69,14 @@ fn play() -> Env {
         ("LARP_DS_TRIGGER_STRENGTH", "strong"),
         ("LARP_LAZY_PIPELINES", "0"),
         ("LARP_MNK_BINDINGS", "@/game $ 雪/bindings.ini"),
-        ("LARP_OVERLAY_THEME", "ember"),
+        ("LARP_OVERLAY_THEME", "praia"),
         ("LARP_RAIN_FIX", "1"),
     ]);
     env
 }
 
 fn assert_command(child: &Command, root: &Path, args: &[&str], env: Env) {
-    assert_eq!(child.get_program(), root.join("vodka.exe").as_os_str());
+    assert_eq!(child.get_program(), root.join("aguadecoco.exe").as_os_str());
     assert_eq!(child.get_current_dir(), Some(root));
     assert_eq!(
         child
@@ -116,7 +120,7 @@ fn default_play_command() {
             "@/game $ 雪/game_scarlett_master.exe",
             "--execute",
             "--console",
-            "series-s",
+            "series-x",
             "--",
             "-skipToIIS",
         ],
@@ -279,7 +283,7 @@ fn configured_play_and_balanced_have_distinct_environment_contracts() {
         ("LARP_LAZY_PIPELINES", "1"),
         ("LARP_MNK_BINDINGS", "@/custom.ini"),
         ("LARP_NO_TEARING", "1"),
-        ("LARP_OVERLAY_THEME", "ember;accent=#abcdef"),
+        ("LARP_OVERLAY_THEME", "praia;accent=#abcdef"),
         ("LARP_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X"),
         ("LARP_RAIN_FIX", "0"),
         ("LARP_SUBRENDER_WORKERS", "5"),
@@ -319,7 +323,7 @@ fn prepare_and_legacy_translate_argv_and_environment() {
                 "prepare-shaders",
                 "@/game $ 雪",
                 "--console",
-                "series-s",
+                "series-x",
                 "--pipelines",
             ][..],
             basic(),
@@ -327,7 +331,7 @@ fn prepare_and_legacy_translate_argv_and_environment() {
         (
             "fast",
             false,
-            &["prepare-shaders", "@/game $ 雪", "--console", "series-s"],
+            &["prepare-shaders", "@/game $ 雪", "--console", "series-x"],
             basic(),
         ),
         (
@@ -337,7 +341,7 @@ fn prepare_and_legacy_translate_argv_and_environment() {
                 "prepare-shaders",
                 "@/game $ 雪",
                 "--console",
-                "series-s",
+                "series-x",
                 "--prepare-mode",
                 "balanced",
             ],
@@ -370,7 +374,7 @@ fn prepare_and_legacy_translate_argv_and_environment() {
             "prepare-shaders",
             "@/game $ 雪",
             "--console",
-            "series-s",
+            "series-x",
             "--prepare-mode",
             "balanced",
         ],
@@ -426,8 +430,8 @@ fn only_an_unsupported_failed_preparation_can_fall_back_and_never_balanced() {
     let console = "error: unexpected argument '--console' found";
     for mode in ["fast", "balanced", "full"] {
         let message = decide(Kind::Shaders, mode, 2, console).unwrap_err().to_string();
-        assert!(message.contains("older release") && message.contains("bundled vodka.exe"));
-        assert!(message.contains("Settings → Launcher → Folders → VODKA core"));
+        assert!(message.contains("older release") && message.contains("bundled aguadecoco.exe"));
+        assert!(message.contains("Settings → Launcher → Folders → Agua de Coco core"));
         assert!(decide(Kind::Shaders, mode, 2, &format!("prepare-shaders: {console}")).is_err());
     }
     assert!(!decide(Kind::Play, "fast", 2, console).unwrap());
@@ -447,7 +451,7 @@ fn only_an_unsupported_failed_preparation_can_fall_back_and_never_balanced() {
         decide(Kind::Shaders, "balanced", 1, unsupported)
             .unwrap_err()
             .to_string(),
-        "Balanced requires a newer VODKA core. Update or choose Fast or Full."
+        "Balanced requires a newer Agua de Coco core. Update or choose Fast or Full."
     );
     runner.active.lock().unwrap().cancelled = true;
     for mode in ["fast", "full", "balanced"] {
@@ -470,9 +474,9 @@ fn launch_and_setup_resolve_the_same_shader_pack() {
             let pack = cmd
                 .get_envs()
                 .find(|(key, _)| *key == "LARP_SHADER_REPLACE")
-                .unwrap()
-                .1;
-            assert_eq!(pack, Some(expected.as_os_str()));
+                .and_then(|(_, value)| value);
+            let own = cfg!(windows) && expected == root.join("shader-replace");
+            assert_eq!(pack, (!own).then_some(expected.as_os_str()));
         }
     };
     let bundled = root.join("shader-replace");
@@ -543,7 +547,8 @@ const MANAGED: &str = "
     KEPT_MIPS_MB DSTORAGE_CACHE_GB DISPLAY RESOLUTION DISPLAY_MODE HDR HDR_PAPER_WHITE FRAME_RATE FRAME_PACING UPSCALER
     UPSCALER_SCALE SHARPENING SHARPENER RR RR_RAW FRAME_GENERATION FRAME_GENERATOR REFLEX
     FRAME_WARP_MAX_DEG TEXTURE_DETAIL DEPTH_OF_FIELD FIRST_PERSON VIGNETTE AIM_VIGNETTE DARK_EDGES
-    HEAT_HAZE DRAW_SCALE CROWD_DENSITY TRAFFIC_DENSITY PANEL_SCALE PANEL_KEY COLOR_FILTER";
+    HEAT_HAZE DRAW_SCALE CROWD_DENSITY TRAFFIC_DENSITY PANEL_SCALE PANEL_KEY COLOR_FILTER
+    FG_HUDLESS HDR_TONEMAP HDR_TONEMAP_PEAK TEXTURE_BIAS";
 
 #[test]
 fn every_action_removes_stale_managed_values_and_inherits_user_overrides() {

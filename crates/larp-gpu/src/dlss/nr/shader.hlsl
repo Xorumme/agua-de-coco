@@ -33,7 +33,7 @@ cbuffer Params : register(b0) {
     float g_white;     // HDR10: the nits that are 1.0 (paper white)
     float g_max_ratio; // HDR10: the most a pixel's light is raised
     float g_mix;       // blend between original (0) and model result (1)
-    float g_pad1;
+    float g_lights;    // resolve: the least of each channel of a light that is kept; 0 keeps none
 };
 
 Texture2D<float4> g_src : register(t0);   // the title's picture
@@ -47,6 +47,10 @@ static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 // Where the resolve goes from a change (below) to a ratio (above), in
 // linear light with white (SDR) or the paper white (HDR10) at 1.
 static const float K = 0.05;
+
+// The sRGB code, as the model was shown it, from which a pixel starts to be
+// a light, and from which it is one whole.
+static const float2 LIT = float2(0.6, 0.9);
 
 float3 finite_or_zero(float3 v) {
     return float3(isfinite(v.x) ? v.x : 0.0, isfinite(v.y) ? v.y : 0.0, isfinite(v.z) ? v.z : 0.0);
@@ -92,6 +96,20 @@ float3 to_proxy(float3 lin) {
     }
     float m = max(lin.r, max(lin.g, lin.b));
     return m > 1e-6 ? lin * rsqrt(m * m + 1.0) : lin;
+}
+
+// The model answers a lamp in the dark with a grey, and signs and beacons
+// lose their colour. A pixel it was shown bright keeps `g_lights` of each of
+// its channels: it goes back toward the picture's by the smallest part that
+// is enough, so its colour comes back with it. What the model does not
+// darken stays its own. (The Coroq contributors' rule, by way of Suspect
+// 2.3.0; GPL-3.0-or-later.)
+float3 keep_lights(float3 before, float3 result) {
+    float3 seen = linear_to_srgb(to_proxy(before));
+    float level = max(seen.r, max(seen.g, seen.b));
+    float3 least = before * (g_lights * smoothstep(LIT.x, LIT.y, level));
+    float3 back = result < least ? (least - result) / max(before - result, 1e-6) : 0.0;
+    return lerp(result, before, saturate(max(back.r, max(back.g, back.b))));
 }
 
 float4 load_src(int2 at) {
@@ -144,6 +162,9 @@ void resolve_pass(uint2 tid) {
         if (now > most) {
             result *= most / now;
         }
+    }
+    if (g_lights > 0.0) {
+        result = keep_lights(before, max(finite_or_zero(result), 0.0));
     }
     float mix_k = saturate(g_mix);
     if (mix_k < 1.0) {

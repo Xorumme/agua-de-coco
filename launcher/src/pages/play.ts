@@ -21,9 +21,8 @@ import { ShaderStats } from '../shaderStats'
 import { state } from '../state'
 import { type LogLine, type ProcessKind } from '../types'
 import { esc } from '../ui'
-import { type Page, views } from '../views'
 import { consoleField } from './settings/presets'
-import { firstRunPlayHint, firstRunReady, firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
+import { firstRunPlayHint, firstRunReady, firstRunSubtitle, showFirstRun } from './first-run'
 
 function resetLiveMetrics(kind: ProcessKind): void {
   state.telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
@@ -130,7 +129,7 @@ export function gameFileWarning(): string {
 
 function playHeading(): [string, string] {
   if (isPlaying()) return [t('Playing'), t('Changes here apply the next time you start the game. Press F10 in game to change settings now.').replace('F10', (state.values?.menu_key ?? 'f10').toUpperCase())]
-  if (showFirstRun()) return [t('Set up VODKA'), firstRunSubtitle()]
+  if (showFirstRun()) return [t('Set up Agua de Coco'), firstRunSubtitle()]
   if (state.process?.active && state.process.kind === 'shaders') {
     return [t('Preparing shaders'), playWhenDone()
       ? t('The game starts when preparation finishes.')
@@ -175,10 +174,12 @@ const lastFacts = new WeakMap<HTMLElement, string>()
 function updateFactsBar(): void {
   const bar = el('play-facts')
   if (!bar) return
-  bar.hidden = state.tab !== 'System' || state.subTab !== 'Health'
+  const health = el('health-title')
+  bar.hidden = state.tab !== 'Play' && (state.tab !== 'System' || state.subTab !== 'Health')
   if (bar.hidden) return
-  el('health-title')!.textContent = playHeading()[0]
-  el('health-note')!.textContent = shadersReady() ? '' : t('Preparing shaders first reduces stutter in new areas.')
+  if (health) health.textContent = playHeading()[0]
+  const note = el('health-note')
+  if (note) note.textContent = shadersReady() ? '' : t('Preparing shaders first reduces stutter in new areas.')
   const html = renderFactsBarInner()
   if (lastFacts.get(bar) !== html) {
     replaceContent(bar, html)
@@ -189,7 +190,7 @@ function updateFactsBar(): void {
 export function graphicsSummary(): string {
   const profile = activeConsoleProfile()
   const up = settingValue('upscaler')
-  const provider = up === 'default' ? (isNvidiaGpu() ? 'dlss' : 'fsr') : up
+  const provider = up === 'default' ? (isNvidiaGpu() ? 'dlss' : 'off') : up
   const mode = displayChoice('upscaler_mode')
   return [
     t(consoleField.choices!.find(([id]) => id === profile)![1]),
@@ -199,15 +200,10 @@ export function graphicsSummary(): string {
   ].join(listSeparator())
 }
 
-function updateQuickGraphics(): void {
-  if (state.tab === 'Settings') views.drawSettingsTabContent()
-  views.updateChrome()
-}
-
 export function launchNotices(): string {
   return `
       <section id="crash-card" tabindex="-1" aria-labelledby="crash-title" hidden></section>
-      <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
+      <div class="update-banner" id="update-banner" role="region" aria-label="${tx('Agua de Coco update')}" hidden></div>
       <div class="callout" id="shader-result" hidden>
         <p class="callout-text" id="shader-result-text" role="status"></p>
         <button type="button" class="btn sm ghost" data-action="dismiss-shader-result">${tx('Dismiss')}</button>
@@ -230,16 +226,10 @@ export function launchNotices(): string {
       `
 }
 
-const playPage: Page = {
-  render: renderFirstRunSetup, restoreFocus: true, update: updateFirstRunActions,
-}
-
 export {
   ingestLogMetrics,
-  playPage,
   resetLiveMetrics,
   updateFactsBar,
   playHeading,
-  updateQuickGraphics,
   updateShaderDrawer,
 }

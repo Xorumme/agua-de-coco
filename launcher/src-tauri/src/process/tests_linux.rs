@@ -23,7 +23,7 @@ fn fake_package(command: &mut Command, root: &Path) {
         b"game",
     )
     .unwrap();
-    fs::write(install.join("vodka.exe"), b"core").unwrap();
+    fs::write(install.join("aguadecoco.exe"), b"core").unwrap();
     fs::write(install.join("shader-replace/test.dxil"), b"shader").unwrap();
     fs::write(install.join("d3dcompiler_47.dll"), b"fixture").unwrap();
     let common = include_str!("../../../../linux/common.sh").replace(

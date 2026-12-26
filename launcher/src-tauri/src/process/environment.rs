@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) const RAW_MOUSE_THREAD: &str = "LARP_MOUSE_RAW_THREAD";
 
-/// The ray tracing mode every launch passes as `LARP_RT`, whatever the stored
+/// The ray tracing mode every launch runs with, whatever the stored
 /// `launch.rt` says (the config loader normalizes it to this too). PC Setup
 /// reads it to describe the mode the game actually runs with.
 pub(crate) const LAUNCH_RT: &str = "hardware";
@@ -291,11 +291,15 @@ fn build_for_adapter(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to aguadecoco.exe ({}). Extract the full Agua de Coco archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
-    child.env("LARP_SHADER_REPLACE", dir);
+    // The pipeline manifest's identity includes this variable, so the core's own
+    // folder is left unsaid: the .bat and the launcher then share one warm-up.
+    if crate::platform::WRAPPED || dir != root.join("shader-replace") {
+        child.env("LARP_SHADER_REPLACE", dir);
+    }
     let launch = &config.launch;
     if kind == Kind::Shaders {
         // Match the screen effects selected during play without requiring a writable profile.
@@ -451,9 +455,14 @@ fn build_for_adapter(
             .env("LARP_DLSS_INT8", &launch.dlss_int8)
             .env("LARP_DLSS_INT8_DIR", dir);
     }
-    child
-        .env("LARP_RT", LAUNCH_RT)
-        .env("LARP_ULTRAWIDE", if ultrawide { "1" } else { "0" });
+    // Hardware and no ultrawide are what the core does without these variables,
+    // which its pipeline manifest would tell apart from the .bat.
+    if crate::platform::WRAPPED {
+        child.env("LARP_RT", LAUNCH_RT);
+    }
+    if ultrawide || crate::platform::WRAPPED {
+        child.env("LARP_ULTRAWIDE", if ultrawide { "1" } else { "0" });
+    }
     // Optional mods never block shader preparation or Play. A missing
     // custom folder is reported in Mods and can be cleared there.
     if kind == Kind::Play || !crate::platform::WRAPPED {
@@ -620,7 +629,7 @@ mod sdl_switch_tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("aguadecoco.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()

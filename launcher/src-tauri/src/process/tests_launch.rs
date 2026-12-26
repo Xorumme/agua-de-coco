@@ -59,7 +59,7 @@ fn truekeys_requires_both_loaders_and_the_ini() {
     let original = game.join("amd_fidelityfx_loader_xbox_original.dll");
     let loader = game.join("amd_fidelityfx_loader_xbox.dll");
     let check = |dir: &Path, expected: bool| {
-        let mut child = command("vodka.exe");
+        let mut child = command("aguadecoco.exe");
         assert_eq!(
             apply_truekeys_compat(&mut child, Kind::Play, dir, None),
             expected
@@ -110,7 +110,7 @@ fn truekeys_preserves_user_overrides_and_skips_non_play_commands() {
         (Kind::Profile, None),
         (Kind::Shaders, None),
     ] {
-        let mut child = command("vodka.exe");
+        let mut child = command("aguadecoco.exe");
         assert!(!apply_truekeys_compat(
             &mut child,
             kind,
@@ -127,7 +127,7 @@ fn title_executable_is_never_the_runner_for_play_or_preparation() {
     let root = temp.path();
     let mut cfg = shader_config(root);
     let folder = cfg.paths.game_dir.clone();
-    for name in ["vodka.exe", "larp.exe", "my-runtime.exe"] {
+    for name in ["aguadecoco.exe", "larp.exe", "my-runtime.exe"] {
         let runner = folder.join(name);
         fs::write(&runner, b"runner").unwrap();
         assert_eq!(runtime_dir(&runner).unwrap(), folder);
@@ -138,7 +138,7 @@ fn title_executable_is_never_the_runner_for_play_or_preparation() {
     cfg.paths.larp_exe = title.clone();
     assert!(!config::migrate_core_exe(&mut cfg.paths, Some(&folder)));
     assert_eq!(cfg.paths.larp_exe, title);
-    let message = "Check the VODKA core in Settings → Launcher → Folders.";
+    let message = "Check the Agua de Coco core in Settings → Launcher → Folders.";
     assert_eq!(runtime_dir(&title).unwrap_err().to_string(), message);
     for kind in [Kind::Play, Kind::Shaders, Kind::Profile] {
         let err = prepare_command(&cfg, root, kind).unwrap_err();
@@ -159,7 +159,7 @@ fn play_and_prepare_check_the_same_shader_subdirectory_before_launch() {
     let cfg = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: root.join("data"),
             cache_dir: cache.clone(),
             ..Default::default()
@@ -194,7 +194,7 @@ fn shader_config(root: &Path) -> Config {
     Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: root.join("custom profile"),
             cache_dir: root.join("cache"),
             ..Default::default()
@@ -211,14 +211,24 @@ fn child_env<'a>(child: &'a Command, name: &str) -> Option<&'a std::ffi::OsStr> 
 }
 
 fn set_frame_generation(cfg: &Config, generator: &str, multiplier: &str) {
-    settings::save(
-        &cfg.paths.data_dir,
-        &Values::from([
-            ("frame_generator".into(), generator.into()),
-            ("frame_generation".into(), multiplier.into()),
-        ]),
-    )
-    .unwrap();
+    save_generator(cfg, generator, &[("frame_generation", multiplier)]);
+}
+
+/// FSR and XeSS can no longer be chosen, but a `settings.ini` of before still
+/// names them, so those two are put in the file by hand. The launcher reads them
+/// as Auto, as the game does.
+fn save_generator(cfg: &Config, generator: &str, others: &[(&str, &str)]) {
+    let old = ["fsr", "xess"].contains(&generator);
+    let mut values: Values = others.iter().map(|&(k, v)| (k.into(), v.into())).collect();
+    values.insert("frame_generator".into(), if old { "dlss" } else { generator }.into());
+    settings::save(&cfg.paths.data_dir, &values).unwrap();
+    if old {
+        let ini = settings::path(&cfg.paths.data_dir);
+        let text = fs::read_to_string(&ini).unwrap();
+        let line = "frame_generator = dlss";
+        assert_eq!(text.matches(line).count(), 1, "{text}");
+        fs::write(&ini, text.replace(line, &format!("frame_generator = {generator}"))).unwrap();
+    }
 }
 
 #[test]
@@ -241,7 +251,6 @@ fn shader_preparation_forwards_the_profile_without_creating_it() {
             child_env(&child, "LARP_DATA_DIR"),
             Some(cfg.paths.data_dir.as_os_str())
         );
-        assert_eq!(child_env(&child, "LARP_RT").is_some(), shared);
         assert_eq!(child_env(&child, "LARP_DLSS_PATH").is_some(), shared);
     }
     assert!(!cfg.paths.data_dir.exists());
@@ -317,7 +326,8 @@ fn auto_ultrawide_leaves_the_native_display_size_to_the_game() {
                 let case = format!("{display:?} ultrawide={ultrawide} {resolution} {console}");
                 assert_eq!(child_env(&cmd, "LARP_RESOLUTION"), expected.map(std::ffi::OsStr::new), "{case}");
                 let toggle = if ultrawide && resolution == "default" { "1" } else { "0" };
-                assert_eq!(child_env(&cmd, "LARP_ULTRAWIDE"), Some(std::ffi::OsStr::new(toggle)), "{case}");
+                let toggle = (toggle == "1" || cfg!(not(windows))).then_some(std::ffi::OsStr::new(toggle));
+                assert_eq!(child_env(&cmd, "LARP_ULTRAWIDE"), toggle, "{case}");
             }
         }
     }
@@ -343,7 +353,9 @@ fn balanced_matches_play_manifest_inputs_without_play_side_effects() {
     check(
         &cfg,
         &[
+            #[cfg(not(windows))]
             "LARP_RT",
+            #[cfg(not(windows))]
             "LARP_ULTRAWIDE",
             "LARP_DLSS_PATH",
             "LARP_FSR_PATH",
@@ -379,6 +391,7 @@ fn balanced_matches_play_manifest_inputs_without_play_side_effects() {
             "LARP_DLSS_INT8",
             "LARP_DLSS_INT8_DIR",
             "LARP_RESOLUTION",
+            #[cfg(not(windows))]
             "LARP_ULTRAWIDE",
             "LARP_MIP_BIAS",
             "LARP_MODS_DIR",
@@ -393,7 +406,7 @@ fn balanced_matches_play_manifest_inputs_without_play_side_effects() {
 }
 
 #[test]
-fn balanced_respects_xess_and_tolerates_missing_play_only_files() {
+fn balanced_leaves_an_old_xess_file_alone_and_tolerates_missing_play_only_files() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let mut cfg = shader_config(root);
@@ -403,7 +416,7 @@ fn balanced_respects_xess_and_tolerates_missing_play_only_files() {
     fs::create_dir(root.join("streamline")).unwrap();
     fs::write(root.join("streamline/sl.interposer.dll"), b"marker").unwrap();
     // A stale path must not block Play when the unlocker is unused.
-    for (generator, multiplier) in [("default", "off"), ("fsr", "2x")] {
+    for (generator, multiplier) in [("default", "off"), ("dlss", "off")] {
         set_frame_generation(&cfg, generator, multiplier);
         let child = prepare_command(&cfg, root, Kind::Play).unwrap();
         assert!(child_env(&child, "LARP_MFG_UNLOCKER").is_none());
@@ -420,14 +433,14 @@ fn balanced_respects_xess_and_tolerates_missing_play_only_files() {
     fs::write(&ini, saved).unwrap();
     for kind in [Kind::Shaders, Kind::Play] {
         let child = prepare_command_for_adapter(&cfg, root, kind, None).unwrap();
-        assert!(child_env(&child, "LARP_MFG_UNLOCKER").is_none());
+        assert!(child_env(&child, "LARP_MFG_UNLOCKER").is_some(), "read as Auto");
         assert_eq!(
             child_env(&child, NATIVE_MODS_OVERRIDE),
             Some(std::ffi::OsStr::new("1"))
         );
     }
     assert_eq!(fs::read(ini).unwrap(), saved);
-    assert!(!root.join(MFG_UI_INI).exists());
+    assert!(root.join(MFG_UI_INI).exists());
 }
 
 #[test]
@@ -441,7 +454,7 @@ fn play_falls_back_only_for_missing_saved_bindings() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game.clone(),
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             bindings: root.join("moved").join("bindings.ini"),
@@ -482,7 +495,7 @@ fn play_and_the_keybinds_tab_use_the_same_default_bindings_file() {
     let config = Config {
         paths: config::Paths {
             game_dir: game.clone(),
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             ..Default::default()
@@ -537,7 +550,7 @@ fn play_sets_dlss_int8_environment_only_when_enabled() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -602,11 +615,11 @@ fn int8_frame_generation_is_independent_of_the_unlocker_toggle() {
     for (generator, mult, active) in [
         ("dlss", "2x", true),
         ("default", "3x", true),
-        // Ready for a live switch in F10. Only XeSS rules Streamline out.
+        // Ready for a live switch in F10.
         ("dlss", "off", true),
         ("fsr", "2x", true),
         ("xess", "off", true),
-        ("xess", "2x", false),
+        ("xess", "2x", true),
     ] {
         set_frame_generation(&cfg, generator, mult);
         for enabled in [false, true] {
@@ -620,10 +633,7 @@ fn int8_frame_generation_is_independent_of_the_unlocker_toggle() {
                 );
                 assert!(child_env(&child, "LARP_DLSS_INT8").is_some());
                 assert!(child_env(&child, "LARP_MFG_UNLOCKER").is_none());
-                assert_eq!(
-                    child_env(&child, "LARP_XESS_FG").is_some(),
-                    (generator, mult) == ("xess", "2x") && kind == Kind::Play
-                );
+                assert!(child_env(&child, "LARP_XESS_FG").is_none());
             }
         }
     }
@@ -656,22 +666,14 @@ fn play_and_preparation_load_the_unlocker_only_for_active_dlss() {
     for (neural, generator, mult, ready) in [
         ("off", "default", "off", false),
         ("off", "dlss", "off", false),
-        ("off", "fsr", "2x", false),
+        ("off", "fsr", "2x", true),
         ("off", "default", "2x", true),
         ("on", "default", "off", false),
-        ("on", "fsr", "2x", false),
+        ("on", "xess", "2x", true),
         // The player saved DLSS frame generation and was warned about openNR.
         ("on", "dlss", "2x", true),
     ] {
-        settings::save(
-            &cfg.paths.data_dir,
-            &Values::from([
-                ("neural_rendering".into(), neural.into()),
-                ("frame_generator".into(), generator.into()),
-                ("frame_generation".into(), mult.into()),
-            ]),
-        )
-        .unwrap();
+        save_generator(&cfg, generator, &[("neural_rendering", neural), ("frame_generation", mult)]);
         for kind in [Kind::Play, Kind::Shaders] {
             let label = format!("{neural} {generator} {mult} {kind:?}");
             for arch in older {
@@ -943,7 +945,7 @@ fn every_key_prepare_command_sets_is_managed() {
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -1012,7 +1014,7 @@ fn optional_overrides_preserve_auto_and_route_playstation_independently_of_effec
     let mut config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -1102,7 +1104,7 @@ fn unreadable_mfg_settings_are_left_alone() {
     let config = Config {
         paths: config::Paths {
             game_dir: game,
-            larp_exe: root.join("vodka.exe"),
+            larp_exe: root.join("aguadecoco.exe"),
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             ..Default::default()
@@ -1138,7 +1140,7 @@ fn unreadable_mfg_settings_are_left_alone() {
 
 #[test]
 fn powershell_quoting_doubles_every_quote_powershell_reads_as_one() {
-    assert_eq!(ps_single_quote(r"C:\Games\VODKA 1"), r"'C:\Games\VODKA 1'");
+    assert_eq!(ps_single_quote(r"C:\Games\Agua de Coco 1"), r"'C:\Games\Agua de Coco 1'");
     assert_eq!(ps_single_quote(r"C:\It's"), r"'C:\It''s'");
     // PowerShell also ends a single-quoted string at U+2018, U+2019,
     // U+201A and U+201B, and reads a doubled one as that character.

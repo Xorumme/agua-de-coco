@@ -47,7 +47,7 @@ test('the launcher knows the same buttons as the game, and F10\'s actions in its
   assert.deepEqual(keys.slice(0, 16), remapFields)
   // Every action once, in F10's groups (the sections test compares them), then the Edge buttons.
   assert.deepEqual(controllerGroups.flatMap(group => group.keys), [...padActions.map((_, at) => 'pad:' + at), ...edgeFields])
-  assert.match(f10, /const SWIMMING: &str = "Swimming uses your On foot buttons\. Changing one here changes it on foot too\.";/)
+  assert.match(f10, /const SWIMMING: &str = "Nadar usa os botoes do grupo A pe\. Mudar um aqui muda la tambem\.";/)
   // The Edge buttons of the game, all on the page.
   const all = [...runtime.matchAll(/key: "(controller_edge_\w+)"/g)].map(match => match[1]).sort()
   assert.deepEqual([...edgeFields].sort(), all)

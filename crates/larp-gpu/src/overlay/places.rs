@@ -345,7 +345,7 @@ mod tests {
             info: Default::default(), status: None, hints: vec![], hover: None,
         };
         let output = Output {
-            size: (1901, 1067), percent: 85, opacity: 80, position: PanelPosition::TopLeft,
+            size: (3801, 2137), percent: 85, opacity: 80, position: PanelPosition::TopLeft,
         };
         let fit = fit::settings(output.size, output.percent).unwrap();
         let cursor = |p: Point| [

@@ -126,7 +126,7 @@ pub(super) fn latest_tag(repo: &str) -> Result<String> {
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
-        .user_agent(concat!("VODKA-Launcher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("AguaDeCoco-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .and_then(|client| client.get(repo.endpoint).header(ACCEPT, repo.accept).send())
         .map_err(|e| anyhow::anyhow!(if e.is_timeout() { TIMEOUT } else { UNREACHABLE }))?;

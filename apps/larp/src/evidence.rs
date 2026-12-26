@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn local_is_a_lock_name_and_raw_ratio_is_not_rounded_for_choice() {
         let s = options(
-            "upscaler=fsr\nupscaler_mode=quality\nframe_rate=30",
+            "upscaler=dlss\nupscaler_mode=quality\nframe_rate=30",
             &[
                 ("LARP_RESOLUTION", "1280x720"),
                 ("LARP_UPSCALER_SCALE", "0.67"),

@@ -188,7 +188,7 @@ fn assess(dlss: Result<(u32, bool), Blocked>, xess: Xess) -> Live {
     };
     let xess = match xess {
         Xess::Presents(most) => Ok(Cap { most: most.min(MOST_GENERATED + 1), known: true }),
-        Xess::Failed => Err(Blocked::Unsupported("XeSS could not start in this session. The log has the details.")),
+        Xess::Failed => Err(Blocked::Unsupported("O XeSS nao iniciou nesta sessao. O log tem os detalhes.")),
         Xess::Idle { installed: true } => Err(Blocked::Startup),
         Xess::Idle { installed: false } => Err(Blocked::NotInstalled),
     };
@@ -211,14 +211,14 @@ fn dlss_cause(nvidia: bool, xess_chosen: bool, cause: Option<Cause>, hooked: boo
     match cause {
         Some(Cause::NotRequested) => Blocked::Startup,
         Some(Cause::Files) => Blocked::NotInstalled,
-        Some(Cause::Unsupported(2)) => Blocked::Unsupported("DLSS needs a newer NVIDIA driver. Update it, then restart the game."),
-        Some(Cause::Unsupported(3)) => Blocked::Unsupported("DLSS needs a newer Windows. Update it, then restart the PC."),
+        Some(Cause::Unsupported(2)) => Blocked::Unsupported("O DLSS precisa de um driver NVIDIA mais novo. Atualize e reinicie o jogo."),
+        Some(Cause::Unsupported(3)) => Blocked::Unsupported("O DLSS precisa de um Windows mais novo. Atualize e reinicie o PC."),
         Some(Cause::Unsupported(4)) => {
-            Blocked::Unsupported("Turn on hardware-accelerated GPU scheduling in Windows, then restart the PC.")
+            Blocked::Unsupported("Ligue no Windows o agendamento de GPU acelerado por hardware e reinicie o PC.")
         }
         Some(Cause::Unsupported(6 | 7)) if !hooked => Blocked::NeedsUnlock,
-        Some(Cause::Unsupported(_)) => Blocked::Unsupported("This GPU or driver does not support DLSS frame generation."),
-        Some(Cause::Other) | None => Blocked::Unsupported("DLSS could not start in this session. The log has the details."),
+        Some(Cause::Unsupported(_)) => Blocked::Unsupported("Esta placa ou este driver nao aceita a geracao de quadros do DLSS."),
+        Some(Cause::Other) | None => Blocked::Unsupported("O DLSS nao iniciou nesta sessao. O log tem os detalhes."),
     }
 }
 
@@ -336,7 +336,7 @@ mod tests {
         for cause in [None, six, Some(Cause::Files)] {
             assert_eq!(dlss_cause(false, false, cause, false), Blocked::RequiresNvidia);
         }
-        for (result, word) in [(2, "driver"), (3, "Windows"), (4, "scheduling")] {
+        for (result, word) in [(2, "driver"), (3, "Windows"), (4, "agendamento")] {
             let Blocked::Unsupported(advice) = dlss_cause(true, false, Some(Cause::Unsupported(result)), false) else {
                 panic!("{result}")
             };

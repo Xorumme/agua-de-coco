@@ -109,16 +109,16 @@ pub fn status() -> String {
 /// swap chain yet).
 fn status_text(active: bool, why: Option<NoHdr10>, paper_white: f32) -> String {
     if active {
-        return format!("Active: HDR10 (paper white {paper_white:.0} nits).");
+        return format!("Ativo: HDR10 (HUD em {paper_white:.0} nits).");
     }
     match why {
         None | Some(NoHdr10::NotAsked) => String::new(),
-        Some(NoHdr10::NoDisplay) => "Requested, but the display could not be queried (running SDR).".into(),
+        Some(NoHdr10::NoDisplay) => "Pedido, mas nao consegui ler o monitor (rodando em SDR).".into(),
         Some(NoHdr10::WindowsHdrOff) => {
-            "Windows HDR was off at startup. Restart after turning it on.".into()
+            "O HDR do Windows estava desligado na abertura. Ligue e reinicie o jogo.".into()
         }
-        Some(NoHdr10::NotTenBit) => "The current picture is not 10-bit (running SDR).".into(),
-        Some(NoHdr10::Refused) => "The swap chain refused HDR10 (running SDR). Restart to try again.".into(),
+        Some(NoHdr10::NotTenBit) => "A imagem atual nao tem 10 bits (rodando em SDR).".into(),
+        Some(NoHdr10::Refused) => "A tela recusou o HDR10 (rodando em SDR). Reinicie para tentar de novo.".into(),
     }
 }
 
@@ -418,14 +418,14 @@ mod tests {
 
     #[test]
     fn hdr_status_says_why_hdr10_is_not_active() {
-        assert_eq!(status_text(true, None, 203.0), "Active: HDR10 (paper white 203 nits).");
+        assert_eq!(status_text(true, None, 203.0), "Ativo: HDR10 (HUD em 203 nits).");
         assert_eq!(status_text(false, None, 203.0), "");
         assert_eq!(status_text(false, Some(NoHdr10::NotAsked), 203.0), "");
         for (why, says) in [
-            (NoHdr10::NoDisplay, "could not be queried"),
-            (NoHdr10::WindowsHdrOff, "was off at startup"),
-            (NoHdr10::NotTenBit, "not 10-bit"),
-            (NoHdr10::Refused, "refused HDR10"),
+            (NoHdr10::NoDisplay, "nao consegui ler o monitor"),
+            (NoHdr10::WindowsHdrOff, "estava desligado na abertura"),
+            (NoHdr10::NotTenBit, "nao tem 10 bits"),
+            (NoHdr10::Refused, "recusou o HDR10"),
         ] {
             assert!(status_text(false, Some(why), 203.0).contains(says), "{why:?}");
         }

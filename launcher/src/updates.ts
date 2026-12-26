@@ -7,11 +7,21 @@ import { flushPendingWrites } from './pages/settings'
 import { el, formatBytes, isBusyProcess, tx } from './render'
 import { state } from './state'
 import { type UpdateInfo } from './types'
+import { saveUpdateChannel, updateChannel, type UpdateChannel } from './update-channel'
 import { esc } from './ui'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
 
 const laterKey = 'vodka.updateLater'
+
+export function setUpdateChannel(channel: UpdateChannel): void {
+  if (channel === updateChannel() || state.updateInstalling) return
+  saveUpdateChannel(channel)
+  // What the other channel answered no longer applies, even mid-check.
+  state.updateInfo = undefined
+  drawUpdateUi()
+  void checkForUpdates(true)
+}
 
 function dismissUpdate(): void {
   const version = state.updateInfo?.latestVersion
@@ -34,8 +44,8 @@ function releaseSummary(info: UpdateInfo): string {
 
 function updateMenu(): string {
   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
-      aria-label="${tx('VODKA version')}"></button>
-    <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('VODKA update')}">
+      aria-label="${tx('Agua de Coco version')}"></button>
+    <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('Agua de Coco update')}">
       <p>${tx('Installed v{0}', state.boot.appVersion)}</p>
       ${state.boot.platform?.updateMode === 'manual' ? `
       <p>${tx('Download {0} and extract it into a new folder.', state.boot.platform.archive)}</p>
@@ -76,7 +86,7 @@ function drawUpdateUi(): void {
     const label = state.updateInstalling ? t('Updating…') : state.updateChecking ? t('Checking…')
       : available ? t('Update v{0}', available.latestVersion) : state.boot.platform?.updateMode === 'manual' ? t('Updates') : t('Check for updates')
     rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span>`
-    rail.title = `VODKA v${version} · ${label}`
+    rail.title = `Agua de Coco v${version} · ${label}`
     rail.setAttribute('aria-label', rail.title)
   }
   const review = el<HTMLButtonElement>('menu-update')
@@ -105,7 +115,7 @@ function drawUpdateUi(): void {
       <div class="update-banner-head">
         ${icons.download}
         <div class="update-banner-copy">
-          <strong>${tx('VODKA {0} is available', available.latestVersion)}</strong>
+          <strong>${tx('Agua de Coco {0} is available', available.latestVersion)}</strong>
           <small>${esc(releaseSummary(available))}</small>
         </div>
         <div class="update-banner-actions">
@@ -152,23 +162,26 @@ function showCheckResult(text: string, error = false, pending = false): void {
 async function checkForUpdates(manual: boolean): Promise<void> {
   if (state.boot?.platform?.updateMode === 'manual') return
   if (state.updateChecking || state.updateInstalling || (!manual && state.updateInfo)) return
+  const channel = updateChannel()
   state.updateChecking = true
   if (manual) showCheckResult(t('Checking…'), false, true)
   drawUpdateUi()
   try {
-    const info = await invoke<UpdateInfo>('check_update')
+    const info = await invoke<UpdateInfo>('check_update', { channel })
+    if (channel !== updateChannel()) return
     state.updateInfo = info
     if (!state.dismissedVersion) {
       try { state.dismissedVersion = localStorage.getItem(laterKey) ?? '' } catch { /* session only */ }
     }
     if (manual) showCheckResult(info.updateAvailable
-      ? t('VODKA {0} is available', info.latestVersion)
+      ? t('Agua de Coco {0} is available', info.latestVersion)
       : t("You're up to date"))
   } catch (error) {
     if (manual) showCheckResult(backendText(String(error)), true)
   } finally {
     state.updateChecking = false
     drawUpdateUi()
+    if (channel !== updateChannel()) void checkForUpdates(manual)
   }
 }
 
@@ -185,9 +198,9 @@ function showUpdate(): void {
   dialog.setAttribute('aria-labelledby', 'version-title')
   const size = info.assetSize ? ` · ${formatBytes(info.assetSize)}` : ''
   dialog.innerHTML = `
-    <h2 id="version-title">${tx('VODKA {0} is available', info.latestVersion)}${esc(size)}</h2>
+    <h2 id="version-title">${tx('Agua de Coco {0} is available', info.latestVersion)}${esc(size)}</h2>
     <p>${tx('Installed v{0}', info.currentVersion)}</p>
-    <p>${tx('VODKA will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'git.gtahub.st')}</p>
+    <p>${tx('Agua de Coco will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'github.com')}</p>
     <div class="release-notes" tabindex="0" dir="auto">${esc(info.notes.trim() || info.releaseName)}</div>
     <p>${tx('Your settings, saves and shader cache are kept.')}</p>
     <div class="version-actions">
@@ -281,8 +294,8 @@ async function showPreviousVersions(): Promise<void> {
     next.onclick = () => {
       const version = picker.value
       if (!versions.some(v => v.latestVersion === version)) return
-      title.textContent = t('Install VODKA v{0}?', version)
-      status.textContent = t('This replaces VODKA and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
+      title.textContent = t('Install Agua de Coco v{0}?', version)
+      status.textContent = t('This replaces Agua de Coco and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
       closeDropdown(dialog)
       picker.parentElement!.hidden = true
       next.textContent = t('Install and restart')
@@ -307,7 +320,7 @@ async function installUpdate(version?: string): Promise<void> {
     return
   }
   if (isBusyProcess()) {
-    setNotice(t('Stop VODKA before installing an update.'), true)
+    setNotice(t('Stop Agua de Coco before installing an update.'), true)
     return
   }
   if (state.runtimeBusy) {
@@ -320,7 +333,7 @@ async function installUpdate(version?: string): Promise<void> {
   try {
     if (state.runtimeAuto?.active) await state.runtimeAuto.stop()
     await flushPendingWrites()
-    await invoke<UpdateInfo>('install_update', { larpExe: state.config.paths.larpExe, version: version ?? null })
+    await invoke<UpdateInfo>('install_update', { larpExe: state.config.paths.larpExe, version: version ?? null, channel: updateChannel() })
   } catch (error) {
     setUpdateEditingLocked(false)
     state.updateProgress = undefined

@@ -10,16 +10,26 @@ export type GraphicsPreset = {
   settings: Values
 }
 
-const profiles = [
-  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
+type Profile = { id: string; label: string; mode: string; draw: string; density: string; hint: string; fps?: boolean; extra?: Values }
+
+const profiles: Profile[] = [
+  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%', fps: true,
     hint: 'Highest FPS for 8 GB GPUs. Softer image.' },
-  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
+  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%', fps: true,
     hint: 'Smooth FPS with clean visuals.' },
   { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '80%', density: '75%',
     hint: 'Best mix of sharpness and FPS.' },
   { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
     hint: 'Full draw distance, crowds, and sharp upscaling.' },
 ]
+
+// The mix played and approved on an RTX 5080 at 4K. Screen and HDR stay as they
+// are, because they depend on each display.
+const coco: Profile = {
+  id: 'coco', label: 'Agua de Coco', mode: 'quality', draw: '80%', density: '100%',
+  hint: 'Best image: DLSS with Ray Reconstruction, detailed reflections and full crowds.',
+  extra: { ray_reconstruction: 'on', raw_reflections: 'on', full_reflections: 'on' },
+}
 
 // Detail overrides adapted on 2026-12-17 from recompdev/tequila v0.3.0
 // (49973e7, GPL-3.0) and larp-more-better v0.6.3 (GPL-3.0-or-later).
@@ -155,26 +165,27 @@ export function smartFrameGeneration(enabled = true): GraphicsPreset {
   // Never trade away the player's neural rendering preference in an automatic preset.
   const unlock = provider === 'unlocker' && streamlineReady && mfgReady && settingValue('neural_rendering') !== 'on'
   const dlss = streamlineReady && (provider === 'native' || provider === 'int8' || unlock)
-  return {
-    launch: { useMfgUnlocker: unlock },
-    settings: { frame_generator: dlss ? 'dlss' : 'fsr', frame_generation: '2x' },
-  }
+  // DLSS is the only generator this core has.
+  if (!dlss) return { launch: { useMfgUnlocker: unlock }, settings: { frame_generation: 'default' } }
+  return { launch: { useMfgUnlocker: unlock }, settings: { frame_generator: 'dlss', frame_generation: '2x' } }
 }
 
 export function graphicsPresets() {
   const nvidia = isNvidiaGpu()
   const fg = smartFrameGeneration()
   const pins = presetOverrides()
-  return profiles.map(profile => {
+  return (nvidia ? [...profiles, coco] : profiles).map(profile => {
     const settings: Values = {
-      ...fg.settings,
-      upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
+      // Generated frames add delay, so only the presets made for FPS turn them on.
+      ...profile.fps ? fg.settings : { frame_generation: 'default' },
+      ...profile.extra,
+      upscaler: nvidia ? 'dlss' : 'off', upscaler_mode: profile.mode,
       texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
       draw_scale: profile.draw, lod_scale: 'default',
       crowd_density: profile.density, traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
-    return { ...profile, launch: fg.launch, settings }
+    return { ...profile, launch: profile.fps ? fg.launch : {}, settings }
   })
 }
 
@@ -244,9 +255,13 @@ function mixKey(): string {
   return 'vodka.custom-preset.v1:' + JSON.stringify([paths.dataDir, activeProfile])
 }
 
-function rememberCustom(undo: GraphicsPreset): void {
+function rememberCustom(): void {
   const key = mixKey()
-  const snapshot = JSON.stringify(undo)
+  // Every key any preset owns: the next one chosen can replace more than this one.
+  const snapshot = JSON.stringify(presetUndo({
+    launch: { useMfgUnlocker: true },
+    settings: Object.assign({}, ...graphicsPresets().map(preset => preset.settings)),
+  }))
   try {
     localStorage.setItem(key, snapshot)
     sessionMixes.delete(key)
@@ -263,8 +278,9 @@ export function customPreset(): GraphicsPreset | undefined {
     if (typeof saved?.launch?.useMfgUnlocker !== 'boolean' || !saved.settings) return
     // Only restore keys still owned by a tier, excluding current Linux pins.
     const settings: Values = {}
-    for (const name of Object.keys(graphicsPresets()[0].settings)) {
-      if (!Object.hasOwn(saved.settings, name) && ['upscaler', 'upscaler_mode', 'frame_generation'].includes(name)) continue
+    for (const name of new Set(graphicsPresets().flatMap(preset => Object.keys(preset.settings)))) {
+      // Each tier saves only what it replaced.
+      if (!Object.hasOwn(saved.settings, name)) continue
       const value = saved.settings[name]
       if (typeof value !== 'string' || !value || /[\r\n\0]/.test(value)) return
       settings[name] = value
@@ -281,7 +297,7 @@ export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string
   const id = tier ?? presetHistory()?.id ?? graphicsPresets().find(matchesPreset)?.id
   const leavingCustom = tier && !graphicsPresets().some(matchesPreset)
   if (state.config.activeProfile === 'Default') forkDefaultProfile()
-  if (leavingCustom) rememberCustom(undo)
+  if (leavingCustom) rememberCustom()
   historyEntry = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, id, undo }
   applyPreset(edit, label)
   views.refreshSettingsViewPreservingFocus()

@@ -877,6 +877,7 @@ pub(crate) extern "system" fn wait(
             crate::resource::residency_tick();
         }
         crate::cardmem::pressure_tick(frame);
+        crate::cardmem::outputdetail::tick(frame);
         mip_limits::frame();
         crate::stall::start();
         crate::reflex::submit_begin();

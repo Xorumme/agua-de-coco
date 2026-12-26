@@ -162,22 +162,22 @@ pub(crate) fn ready() -> bool {
 
 pub fn status() -> String {
     if !crate::dlss::rr_available() {
-        return "Unavailable (NGX SuperSamplingDenoising missing; check bin/dlss/nvngx_dlssd.dll).".to_owned();
+        return "Indisponivel. Confira o arquivo dlss/nvngx_dlssd.dll.".to_owned();
     }
     if GIVEN_UP.load(Relaxed) {
-        return "Fell back to DLSS SR after driver refusals.".to_owned();
+        return "O driver recusou. Voltou ao DLSS comum.".to_owned();
     }
     if !asked() {
-        return "Off (DLSS Super Resolution active).".to_owned();
+        return "Desligado (so o DLSS comum esta ativo).".to_owned();
     }
     let hint = crate::dlss::preset_name(preset());
     let used = USED.load(Relaxed);
     let fell = FELL_BACK.load(Relaxed);
     if used > 0 {
-        let held = if crate::rrraw::running() { " Raw reflections keep it on while they run." } else { "" };
-        format!("RR preset {hint} requested ({used} upscalings, {fell} SR fallbacks).{held}")
+        let held = if crate::rrraw::running() { " Os Reflexos detalhados mantem ele ligado." } else { "" };
+        format!("Preset {hint}: {used} quadros feitos, {fell} no DLSS comum.{held}")
     } else {
-        format!("RR preset {hint} requested (waiting for G-buffer pass).")
+        format!("Preset {hint}: esperando o primeiro quadro.")
     }
 }
 

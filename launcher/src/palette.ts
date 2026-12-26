@@ -36,10 +36,33 @@ export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
   {
+    id: 'praia',
+    backendPreset: 'praia',
+    name: 'Agua de Coco',
+    tagline: 'Turquoise sea & wet sand',
+    scheme: 'dark',
+    tokens: {
+      bg: '#05161a',
+      'bg-elevated': '#0a2229',
+      surface: '#0f2f38',
+      'surface-hover': '#164049',
+      border: '#1d4f5c',
+      'border-strong': '#2f7d8c',
+      fg: '#f2fbfc',
+      'fg-muted': '#a8ccd4',
+      'fg-subtle': '#6f97a1',
+      accent: '#1fd6c4',
+      'accent-fg': '#04191b',
+      ok: '#4ade80',
+      warn: '#ffc861',
+      danger: '#ff6b6b',
+    },
+  },
+  {
     id: 'ember',
     backendPreset: 'ember',
-    name: 'Agua de Coco',
-    tagline: 'Mar profundo & agua turquesa',
+    name: 'Ember',
+    tagline: 'Warm black & orange',
     scheme: 'dark',
     tokens: {
       bg: '#0c0b0a',
@@ -173,29 +196,6 @@ export const PALETTE_PRESETS: PalettePreset[] = [
       danger: '#ff4f79',
     },
   },
-  {
-    id: 'praia',
-    backendPreset: 'praia',
-    name: 'Praia de Vice City',
-    tagline: 'Turquoise sea & wet sand',
-    scheme: 'dark',
-    tokens: {
-      bg: '#05161a',
-      'bg-elevated': '#0a2229',
-      surface: '#0f2f38',
-      'surface-hover': '#164049',
-      border: '#1d4f5c',
-      'border-strong': '#2f7d8c',
-      fg: '#f2fbfc',
-      'fg-muted': '#a8ccd4',
-      'fg-subtle': '#6f97a1',
-      accent: '#1fd6c4',
-      'accent-fg': '#04191b',
-      ok: '#4ade80',
-      warn: '#ffc861',
-      danger: '#ff6b6b',
-    },
-  },
 ]
 
 // Preserve saved palettes and their overrides without offering them in either picker.
@@ -302,7 +302,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = ALL_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'praia'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {
@@ -368,5 +368,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* Agua de Coco Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

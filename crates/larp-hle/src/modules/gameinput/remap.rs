@@ -151,8 +151,8 @@ pub(crate) fn own_set(set: Set, chosen: impl Fn(ControllerOption) -> bool) -> bo
 }
 
 const NAMES: [&str; COUNT] = [
-    "Cross / A", "Circle / B", "Square / X", "Triangle / Y", "L1 / LB", "R1 / RB", "L2 / LT", "R2 / RT", "L3 / LS",
-    "R3 / RS", "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right", "Options / Menu", "Create / Touchpad Click / View",
+    "Cruz / A", "Circulo / B", "Quadrado / X", "Triangulo / Y", "L1 / LB", "R1 / RB", "L2 / LT", "R2 / RT", "L3 / LS",
+    "R3 / RS", "Direcional cima", "Direcional baixo", "Direcional esquerda", "Direcional direita", "Options / Menu", "Touchpad / View",
 ];
 const L2: usize = 6;
 const R2: usize = 7;

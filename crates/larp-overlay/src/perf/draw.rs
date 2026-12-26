@@ -100,7 +100,7 @@ pub(super) fn low(ms: f32) -> String {
 }
 
 fn badge(fg: &FrameGeneration) -> String {
-    let backend = if fg.backend.is_empty() { "Frame gen" } else { &fg.backend };
+    let backend = if fg.backend.is_empty() { "Gerador" } else { &fg.backend };
     let ratio = fg.ratio;
     let nearest = ratio.round();
     if (nearest - 0.15..=nearest + 0.15).contains(&ratio) {
@@ -197,6 +197,6 @@ mod tests {
         assert_eq!(badge_for("FSR", 3.0), "FSR 3x");
         assert_eq!(badge_for("DLSS", 3.99), "DLSS 4x");
         assert_eq!(badge_for("XeSS", 1.6), "XeSS 1.6x");
-        assert_eq!(badge_for("", 2.0), "Frame gen 2x");
+        assert_eq!(badge_for("", 2.0), "Gerador 2x");
     }
 }

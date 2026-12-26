@@ -59,20 +59,20 @@ fn face_colour(button: u8, look: PadLook) -> Rgb {
 pub fn word(button: u8, look: PadLook) -> &'static str {
     let ps = look == PadLook::PlayStation;
     match button {
-        0 => if ps { "Cross" } else { "A" },
-        1 => if ps { "Circle" } else { "B" },
-        2 => if ps { "Square" } else { "X" },
-        3 => if ps { "Triangle" } else { "Y" },
+        0 => if ps { "Cruz" } else { "A" },
+        1 => if ps { "Circulo" } else { "B" },
+        2 => if ps { "Quadrado" } else { "X" },
+        3 => if ps { "Triangulo" } else { "Y" },
         4 => if ps { "L1" } else { "LB" },
         5 => if ps { "R1" } else { "RB" },
         6 => if ps { "L2" } else { "LT" },
         7 => if ps { "R2" } else { "RT" },
         8 => if ps { "L3" } else { "LS" },
         9 => if ps { "R3" } else { "RS" },
-        10 => "D-pad up",
-        11 => "D-pad down",
-        12 => "D-pad left",
-        13 => "D-pad right",
+        10 => "Direcional cima",
+        11 => "Direcional baixo",
+        12 => "Direcional esquerda",
+        13 => "Direcional direita",
         14 => if ps { "Options" } else { "Menu" },
         _ => if ps { "Touchpad" } else { "View" },
     }

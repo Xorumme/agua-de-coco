@@ -24,7 +24,7 @@ pub fn reduction_percent() -> u8 {
 
 pub fn status() -> String {
     if reduction_percent() != 0 && UNAVAILABLE.load(Ordering::Relaxed) {
-        "Colour filter unavailable for this picture.".into()
+        "O filtro de cor nao funciona nesta imagem.".into()
     } else {
         crate::tonemap::status()
     }

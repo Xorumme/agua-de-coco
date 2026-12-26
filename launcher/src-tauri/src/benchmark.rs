@@ -24,30 +24,31 @@ use crate::{
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
-const VERSION: &str = "0.7.3.post1";
-const PACKAGE: &str = "virage-v0.7.3.post1-win-x64";
-// Built from audited VIrage v0.7.3 source (commit 051e97ea + shutdown/warmup fixes)
-// and pinned to the GTA Hub release that ships this package.
-const SHA256: &str = "6cf62eefc08fa4f4b754e2d645f490c2cffeb32c93f35244c0749e9d197d1423";
-
+const VERSION: &str = "0.7.3";
+const PACKAGE: &str = "virage-v0.7.3-win-x64";
+// The VIrage team's own release, pinned to the SHA-256 GitHub reports for it.
+const SHA256: &str = "157326c0b9a89ea5d6f0e2a7c1322a75779559e3c521ba218e2f1e714ef6be3d";
 const PACKAGE_URL: &str =
-    "https://git.gtahub.st/skuza/vodka/releases/download/v0.9.0/virage-v0.7.3.post1-win-x64.zip";
+    "https://github.com/VIrage-bench/VIrage/releases/download/v0.7.3/virage-v0.7.3-win-x64.zip";
 
+/// GitHub serves release files from its storage host. The pinned hash decides.
 fn package_redirect(url: &str) -> bool {
-    let Some((id, file)) = url.strip_prefix("https://lucia.st/git/skuza/vodka/v0.9.0/")
-        .and_then(|path| path.split_once('/')) else {
-        return false;
-    };
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && file == format!("{PACKAGE}.zip")
+    [
+        "https://release-assets.githubusercontent.com/github-production-release-asset",
+        "https://objects.githubusercontent.com/github-production-release-asset",
+    ]
+    .iter()
+    .any(|root| url.starts_with(root))
 }
 
 #[test]
-fn benchmark_package_only_accepts_its_gtahub_attachment() {
-    let target = format!("https://lucia.st/git/skuza/vodka/v0.9.0/18745/{PACKAGE}.zip");
-    assert!(package_redirect(&target));
-    assert!(!package_redirect(&target.replace("lucia.st", "example.org")));
-    assert!(!package_redirect(&target.replace("v0.9.0", "v0.9.1")));
-    assert!(!package_redirect(&target.replace(PACKAGE, "other")));
+fn benchmark_package_only_redirects_to_github_storage() {
+    let target = "https://release-assets.githubusercontent.com/github-production-release-asset/1/ab?sig=x";
+    assert!(PACKAGE_URL.ends_with(&format!("/v{VERSION}/{PACKAGE}.zip")));
+    assert!(package_redirect(target));
+    assert!(!package_redirect(&target.replace("https", "http")));
+    assert!(!package_redirect(&target.replace(".com/", ".com.example.org/")));
+    assert!(!package_redirect(&target.replace("github-production-release-asset", "other")));
 }
 const DISTURBED: &str = "Benchmark was disturbed by background load or window focus loss.";
 const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
@@ -76,6 +77,7 @@ const SNAPSHOT: &[&str] = &[
     "frame_generator",
     "ray_reconstruction",
     "hdr",
+    "neural_rendering",
 ];
 
 #[derive(Default)]
@@ -106,7 +108,18 @@ pub struct Request {
     repeats: u8,
     warmup: bool,
     uncapped: bool,
+    /// Also measure the player's current settings, before the variants.
+    #[serde(default = "yes")]
+    current: bool,
     variants: Vec<Variant>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn current() -> String {
+    "current".into()
 }
 
 #[derive(Deserialize)]
@@ -117,6 +130,10 @@ struct Variant {
     upscaler: String,
     upscaler_mode: String,
     texture_detail: String,
+    #[serde(default = "current")]
+    neural_rendering: String,
+    #[serde(default = "current")]
+    hdr: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -261,7 +278,11 @@ pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
         .into_iter()
         .filter_map(|path| {
             let mut meta: Metadata = read_json(&path.join("vodka.json"))?;
-            let saved = report::<Report>(&path);
+            // VIrage replaces run.json during the flight, and Windows refuses the
+            // replacement while another process has the file open: one unlucky poll
+            // ended a whole run with "access denied". Read it once the run is over.
+            let measuring = active && meta.status == "running";
+            let saved = if measuring { None } else { report::<Report>(&path) };
             if !active && meta.status == "running" {
                 meta.status = "interrupted".to_owned();
             }
@@ -365,7 +386,7 @@ fn install(base: &Path, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
         .read_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(900))
         .user_agent(format!(
-            "VODKA-Launcher/{}",
+            "AguaDeCoco-Launcher/{}",
             crate::updater::CURRENT_VERSION
         ))
         .build()?;
@@ -448,6 +469,8 @@ fn variant_config(
             ("upscaler", &variant.upscaler),
             ("upscaler_mode", &variant.upscaler_mode),
             ("texture_detail", &variant.texture_detail),
+            ("neural_rendering", &variant.neural_rendering),
+            ("hdr", &variant.hdr),
         ] {
             if value != "current" {
                 changes.insert(key.to_owned(), value.clone());
@@ -463,6 +486,16 @@ fn env_name(key: &str) -> Option<&'static str> {
         .iter()
         .find(|setting| setting.key == key)
         .and_then(|setting| setting.env)
+}
+
+/// The changes the core can only read from the settings file (DLSS 5 is one):
+/// they go into the run's own copy, or the run would measure the old value.
+fn without_launch_variable(overrides: &Values) -> Values {
+    overrides
+        .iter()
+        .filter(|(key, _)| env_name(key).is_none())
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 /// What the core reads from a setting's launch variable.
@@ -692,13 +725,20 @@ pub fn run(
         "Unknown VIrage track"
     );
     ensure!(
-        matches!(request.repeats, 1 | 3 | 5) && request.variants.len() <= 3,
+        matches!(request.repeats, 1 | 3 | 5)
+            && request.variants.len() <= 3
+            && (request.current || !request.variants.is_empty()),
         "Invalid benchmark series"
     );
     config.validate()?;
+    // Number 0 is always the current settings, so a series without them starts at 1.
     let variants: Vec<_> = std::iter::once(None)
         .chain(request.variants.iter().map(Some))
-        .map(|variant| variant_config(config, variant, request.uncapped))
+        .enumerate()
+        .skip(usize::from(!request.current))
+        .map(|(number, variant)| {
+            variant_config(config, variant, request.uncapped).map(|run| (number, run))
+        })
         .collect::<Result<_>>()?;
     // Ordinary Win32 paths: a verbatim prefix would reach the game's virtual drive.
     let core = std::path::absolute(&config.paths.larp_exe)?;
@@ -732,7 +772,7 @@ pub fn run(
         .context("Invalid benchmark series directory")?
         .to_string_lossy()
         .into_owned();
-    for (variant, (config, overrides)) in variants.into_iter().enumerate() {
+    for (variant, (config, overrides)) in variants {
         if cancel.is_cancelled() {
             break;
         }
@@ -740,6 +780,10 @@ pub fn run(
         let isolated = scratch.path().join(variant.to_string());
         let ini = settings::path(&isolated);
         settings::atomic_write(&ini, title_settings.as_bytes())?;
+        let written = without_launch_variable(&overrides);
+        if !written.is_empty() {
+            settings::save(&isolated, &written)?;
+        }
         let values = settings::load(&isolated)?;
         let play = crate::process::benchmark_command(config.clone())?;
         // A fixed folder: LARP_MODS_DIR is part of the pipeline warm manifest's
@@ -1138,7 +1182,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            Command::new("vodka.exe").env("LARP_XESS_FG", "3"),
+            Command::new("aguadecoco.exe").env("LARP_XESS_FG", "3"),
             &config,
             &values,
             &overrides,
@@ -1157,7 +1201,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            &Command::new("vodka.exe"),
+            &Command::new("aguadecoco.exe"),
             &config,
             &values,
             &overrides,
@@ -1170,7 +1214,7 @@ mod tests {
 
     #[test]
     fn the_core_arguments_reach_virage_without_the_title_arguments() {
-        let mut play = Command::new("vodka.exe");
+        let mut play = Command::new("aguadecoco.exe");
         play.args([
             "run",
             "game.exe",
@@ -1197,6 +1241,8 @@ mod tests {
             upscaler: "dlss".into(),
             upscaler_mode: "current".into(),
             texture_detail: "current".into(),
+            neural_rendering: "off".into(),
+            hdr: "on".into(),
         };
         let (config, overrides) =
             variant_config(&Config::default(), Some(&variant), false).unwrap();
@@ -1204,5 +1250,49 @@ mod tests {
         assert_eq!(overrides.get("upscaler").map(String::as_str), Some("dlss"));
         assert!(!overrides.contains_key("upscaler_mode"));
         assert!(!overrides.contains_key("frame_rate"));
+        assert_eq!(overrides.get("hdr").map(String::as_str), Some("on"));
+        // DLSS 5 has no launch variable: it must reach the run's settings file.
+        let written = without_launch_variable(&overrides);
+        assert_eq!(written.get("neural_rendering").map(String::as_str), Some("off"));
+        assert!(!written.contains_key("hdr") && !written.contains_key("upscaler"));
+        let run = tempfile::tempdir().unwrap();
+        settings::atomic_write(&settings::path(run.path()), b"neural_rendering = on\nhdr = on\n").unwrap();
+        settings::save(run.path(), &written).unwrap();
+        let loaded = settings::load(run.path()).unwrap();
+        assert_eq!(loaded["neural_rendering"], "off");
+        assert_eq!(loaded["hdr"], "on");
+    }
+
+    #[test]
+    fn polling_leaves_the_report_of_a_running_flight_alone() {
+        let base = tempfile::tempdir().unwrap();
+        let run = base.path().join("benchmarks/run-a");
+        fs::create_dir_all(run.join("flight")).unwrap();
+        let meta = r#"{"batch":"b","variant":1,"repeat":1,"warmup":false,"warmed":false,"started":1,
+            "duration":null,"track":"atlantic","status":"running","message":null,"settings":{},
+            "vodka":"v","virage":"v","adapter":null}"#;
+        fs::write(run.join("vodka.json"), meta).unwrap();
+        let summary = r#"{"fps_mean":30.0,"frametime_p95_ms":33.0,"frametime_p99_ms":34.0}"#;
+        fs::write(run.join("flight/run.json"), format!(r#"{{"summary":{summary}}}"#)).unwrap();
+        let control = Control::default();
+        control.active.store(true, Ordering::Release);
+        let seen = overview(base.path(), &control, base.path());
+        assert!(seen.runs[0].summary.is_none());
+        control.active.store(false, Ordering::Release);
+        let seen = overview(base.path(), &control, base.path());
+        assert_eq!(seen.runs[0].meta.status, "interrupted");
+        assert!(seen.runs[0].summary.is_some());
+    }
+
+    #[test]
+    fn a_series_can_leave_the_current_settings_out() {
+        let request = |extra: &str| -> Request {
+            serde_json::from_str(&format!(
+                r#"{{"track":"atlantic","repeats":1,"warmup":false,"uncapped":true,"variants":[]{extra}}}"#
+            ))
+            .unwrap()
+        };
+        assert!(request("").current);
+        assert!(!request(r#","current":false"#).current);
     }
 }

@@ -41,6 +41,13 @@ echo    Jogo:  %JOGO%
 echo ============================================================
 echo.
 
+rem ---- Registro da sessao em logs: esta em X.log, a passada em X-anterior.log ----
+rem "Medir a placa.bat" chama este arquivo com outro nome de registro.
+if not defined AGUA_LOG set "AGUA_LOG=aguadecoco"
+if not exist "%~dp0logs" mkdir "%~dp0logs"
+if exist "%~dp0logs\%AGUA_LOG%.log" move /y "%~dp0logs\%AGUA_LOG%.log" "%~dp0logs\%AGUA_LOG%-anterior.log" >nul
+set "LARP_LOG_FILE=%~dp0logs\%AGUA_LOG%.log"
+
 "%MOTOR%" run "%JOGO%" --execute
 
 echo.

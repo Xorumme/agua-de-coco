@@ -1,6 +1,7 @@
+/* Shown while the launcher initializes. The colours before the theme loads are Praia's. */
 html, body {
   margin: 0;
-  background: #0c0b0a;
+  background: #05161a;
 }
 
 .boot-splash {
@@ -9,7 +10,7 @@ html, body {
   z-index: 9999;
   display: grid;
   place-items: center;
-  background: linear-gradient(180deg, var(--bg-elevated, #141210), var(--bg, #0c0b0a) 55%);
+  background: radial-gradient(circle at 50% 42%, var(--surface-hover, #164049), var(--bg, #05161a) 62%);
   opacity: 1;
 }
 
@@ -17,27 +18,55 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  gap: 16px;
   user-select: none;
   pointer-events: none;
 }
 
 .boot-splash-mark {
   display: block;
-  width: 124px;
-  height: 124px;
-  aspect-ratio: 360 / 363;
+  width: 156px;
+  height: 156px;
+  object-fit: contain;
 }
 
 .boot-splash-word {
-  font: italic 900 34px/1 Archivo, system-ui, sans-serif;
-  letter-spacing: 0.04em;
-  color: var(--fg, #f5f2ee);
+  font: 800 32px/1 Archivo, "Segoe UI", system-ui, sans-serif;
+  letter-spacing: -0.01em;
+  color: var(--fg, #f2fbfc);
+}
+
+.boot-splash.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease-out;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .boot-splash:not(.is-playing) .dawn-sky,
-  .boot-splash:not(.is-playing) .boot-splash-word {
+  .boot-splash:not(.is-playing) > .boot-splash-lockup {
     opacity: 0;
   }
+  .boot-splash.is-playing .boot-splash-mark {
+    animation: coco-drop 480ms cubic-bezier(0.2, 0.9, 0.25, 1) backwards;
+  }
+  .boot-splash.is-playing .boot-splash-word {
+    animation: coco-word 280ms 180ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-splash.is-leaving {
+    transition: none;
+  }
+}
+
+@keyframes coco-drop {
+  0% { opacity: 0; transform: translateY(-46px) rotate(-9deg); }
+  55% { opacity: 1; transform: translateY(6px) rotate(3deg); }
+  100% { transform: none; }
+}
+
+@keyframes coco-word {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
 }

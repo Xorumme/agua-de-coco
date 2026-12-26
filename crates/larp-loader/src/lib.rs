@@ -25,6 +25,7 @@ pub mod callhook;
 mod console_insn;
 mod crash;
 mod frame_batch_take;
+mod kind_lookup;
 mod parachute_guard;
 mod script_guard;
 mod script_report;
@@ -49,6 +50,7 @@ pub use crash::{
     report_unhandled_crashes, save_crash, PsoContext, PsoPhase, PsoKind, PsoStage, with_pso_context,
 };
 pub use frame_batch_take::enable_frame_batch_take;
+pub use kind_lookup::kind_lookup_guard_unless_off;
 pub use parachute_guard::enable_parachute_guard;
 pub use script_guard::{enable_script_guard, script_guard_notice};
 pub use script_report::report_script_faults;

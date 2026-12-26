@@ -4,7 +4,7 @@ Aqui está o que mudou em cada versão do Agua de Coco, da mais nova para a mais
 
 | Versão | Situação | Destaque |
 |---|---|---|
-| [0.1-rc.5](#01-rc5) | Em preparação | Launcher novo, imagem mais nítida em 4K e menos peso na placa |
+| [0.1-rc.5](#01-rc5) | Publicada | Launcher novo, imagem mais nítida em 4K e menos peso na placa |
 | [0.1-rc.2](#01-rc2) | Publicada | Primeira versão pronta para usar |
 | [0.1-rc.1](#01-rc1) | Publicada | Ponto de partida |
 
@@ -21,6 +21,8 @@ A maior atualização até aqui. O jogo ganha um launcher em português, o 4K fi
 - **Tudo em um lugar:** jogar, gráficos, tela e HDR, controles, saves e mods, em português.
 - **Predefinições de qualidade**, com uma própria do Agua de Coco. A opção "Personalizada" traz os seus ajustes de volta.
 - **Nada se perde:** ele usa as mesmas configurações, os mesmos saves e os mesmos shaders do `Agua de Coco.bat`, que continua funcionando.
+- **Atualização automática**, com duas opções: só versões estáveis ou também as de teste (RC). O arquivo é conferido antes de instalar.
+- **Benchmark** com o VIrage oficial, já ajustado para 4K com DLSS Qualidade e HDR.
 
 ### Imagem
 
@@ -53,6 +55,24 @@ A maior atualização até aqui. O jogo ganha um launcher em português, o 4K fi
 
 - Cada sessão grava um registro na pasta `logs`, e o da sessão anterior é guardado.
 - `Medir a placa.bat` mostra quanto cada etapa da imagem custa à placa de vídeo.
+
+### Resultados do benchmark
+
+Medido com o VIrage 0.7.3, em 4K com DLSS Qualidade, HDR e ray tracing ligados, sem geração de quadros. Uma volta completa com cada ajuste, em um único PC (RTX 5080 e Ryzen 7 7800X3D).
+
+| Percurso | Com DLSS 5 | Sem DLSS 5 |
+|---|---|---|
+| Estrada de Abismo Key | 37,1 FPS | 45,1 FPS |
+| Centro de Vice City | 31,8 FPS | 37,1 FPS |
+| Costa Atlântica | 33,0 FPS | 39,2 FPS |
+| Estrada de Port Gellhorn | 34,9 FPS | 41,6 FPS |
+| Casa do Jason | 32,8 FPS | 38,8 FPS |
+| Direção em alta velocidade | 29,8 FPS | 35,1 FPS |
+| **Média geral** | **32,4 FPS** | **38,4 FPS** |
+| 1% mais lento | 23,1 FPS | 26,5 FPS |
+| Quadros abaixo de 30 FPS | 22,4% | 3,1% |
+
+**Leitura sincera:** com DLSS 5, a média passa de 30 FPS, mas ainda não é estável, principalmente ao dirigir rápido. Sem ele, estamos longe dos 60 FPS. Essas duas metas continuam sendo o foco das próximas versões.
 
 ### Problemas conhecidos
 

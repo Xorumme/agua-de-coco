@@ -3,6 +3,55 @@ use std::{
     env,
     path::{Path, PathBuf},
 };
+const CORE_EXE: &str = "aguadecoco.exe";
+/// The game's full path, shared with `Agua de Coco.bat`.
+const GAME_NOTE: &str = "jogo.txt";
+
+/// The folder of the game named in `jogo.txt`, if that file still exists.
+fn known_game(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read(dir.join(GAME_NOTE)).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let line = text.lines().next()?.trim_start_matches('\u{feff}').trim().trim_matches('"');
+    let game = Path::new(line);
+    (game.is_absolute() && game.is_file()).then(|| game.parent().map(Path::to_owned))?
+}
+
+/// Tell the .bat where the game is, unless it already knows a game that exists.
+pub(crate) fn note_game(dir: &Path, paths: &Paths) -> std::io::Result<()> {
+    let game = paths.game_dir.join(GAME_EXE);
+    if !dir.join(CORE_EXE).is_file() || known_game(dir).is_some() || !game.is_absolute() || !game.is_file() {
+        return Ok(());
+    }
+    // cmd reads the file in the console code page: only plain names survive.
+    match game.to_str() {
+        Some(path) if path.is_ascii() => std::fs::write(dir.join(GAME_NOTE), format!("{path}\r\n")),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn the_game_note_is_shared_with_the_bat() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("agua");
+    let game = temp.path().join("jogo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join(GAME_EXE), "").unwrap();
+    let paths = Paths { game_dir: game.clone(), ..Paths::default() };
+    note_game(&dir, &paths).unwrap();
+    assert!(!dir.join(GAME_NOTE).exists(), "only beside the core");
+    std::fs::write(dir.join(CORE_EXE), "").unwrap();
+    std::fs::write(dir.join(GAME_NOTE), "Z:\\nada\\game.exe\r\n").unwrap();
+    assert_eq!(known_game(&dir), None);
+    note_game(&dir, &paths).unwrap();
+    assert_eq!(known_game(&dir), Some(game.clone()));
+    let other = temp.path().join("outro");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join(GAME_EXE), "").unwrap();
+    note_game(&dir, &Paths { game_dir: other, ..Paths::default() }).unwrap();
+    assert_eq!(known_game(&dir), Some(game), "a game that exists is kept");
+}
+
 /// Use the Windows display language, which may differ from the regional format.
 pub fn system_language() -> Option<String> {
     #[cfg(windows)]
@@ -36,16 +85,18 @@ pub fn initial(base: &Path) -> Config {
                 .find(|dir| dir.join(GAME_EXE).is_file())
                 .map(Path::to_owned)
         })
+        .or_else(|| beside.and_then(known_game))
         .unwrap_or_default();
+    // Agua de Coco keeps its data and cache in its own folder, like its .bat.
+    let own = beside.filter(|dir| dir.is_absolute() && dir.join(CORE_EXE).is_file());
     let larp_exe = [beside, cwd.as_deref(), Some(game_dir.as_path())]
         .into_iter()
         .flatten()
         .filter(|dir| !dir.as_os_str().is_empty())
         .flat_map(|dir| {
             [
-                dir.join("aguadecoco.exe"),
-                dir.join("vodka.exe"),
-                dir.join("bin").join("vodka.exe"),
+                dir.join(CORE_EXE),
+                dir.join("bin").join("aguadecoco.exe"),
                 dir.join("larp.exe"),
                 dir.join("bin").join("larp.exe"),
             ]
@@ -53,19 +104,21 @@ pub fn initial(base: &Path) -> Config {
         .find(|file| file.is_file())
         .unwrap_or_default();
     let bindings = from_env("LARP_MNK_BINDINGS").unwrap_or_else(|| {
-        let file = game_dir.join("bindings.ini");
-        if file.is_absolute() && file.is_file() {
-            file
-        } else {
-            PathBuf::new()
-        }
+        // The core reads the one beside itself first.
+        own.into_iter()
+            .chain([game_dir.as_path()])
+            .map(|dir| dir.join("bindings.ini"))
+            .find(|file| file.is_absolute() && file.is_file())
+            .unwrap_or_default()
     });
     let data_dir = from_env("LARP_DATA_DIR")
+        .or_else(|| own.map(|dir| dir.join("data")))
         .or_else(|| existing_subdir(&game_dir, "data"))
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
         .unwrap_or_else(|| base.join("data"));
     // A portable install keeps its cache beside the launcher (#709).
     let cache_dir = from_env("LARP_CACHE_DIR")
+        .or_else(|| own.map(|dir| dir.join("cache")))
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "cache")))
         .unwrap_or_else(|| base.join("cache"));
     Config {

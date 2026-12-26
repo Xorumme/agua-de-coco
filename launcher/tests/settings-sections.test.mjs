@@ -652,6 +652,7 @@ test('settings shortcuts follow keyboard focus even after hover and ignore modif
     querySelector: () => ({ click: () => calls.push('reset ' + name) }),
   }))
   const state = {
+    rowArea: '#settings-content, #home-rows',
     document: { documentElement: {}, activeElement: { closest: () => rows[0] }, querySelectorAll: () => rows },
     stepRow: row => calls.push('step ' + row.name), showRow() {},
   }

@@ -360,8 +360,8 @@ pub fn style() -> u32 {
 
 fn style_name(style: u32) -> &'static str {
     match style {
-        STYLE_STANDARD => "standard",
-        STYLE_CINEMATIC => "cinematic",
+        STYLE_STANDARD => "padrao",
+        STYLE_CINEMATIC => "cinema",
         _ => "natural",
     }
 }
@@ -556,22 +556,22 @@ impl Tuning {
 }
 
 fn feature_creation_error(result: u32) -> String {
-    format!("NR {result:#x}. Check driver and Get Runtimes")
+    format!("NR {result:#x}. Confira o driver e os arquivos do DLSS")
 }
 
 fn failure_status(why: &str) -> String {
     // One 74-column F10 row. Long driver errors remain in the local log.
-    let message = format!("{why}. Restart to retry.");
+    let message = format!("{why}. Reinicie o jogo.");
     if message.chars().count() <= 74 {
         message
     } else {
-        "Unavailable. See local log for details. Restart to retry.".into()
+        "Indisponivel. O motivo esta no log. Reinicie o jogo.".into()
     }
 }
 
 // F10 has one 74-column row. The log gives the full warning (#2435, #3756).
 const DIRECT_PAUSE: &str =
-    "openNR paused: MFG Unlocker GPU hang risk. Force: LARP_NR_DIRECT_LEGACY=1";
+    "Pausado: o MFG Unlocker pode travar. Forcar: LARP_NR_DIRECT_LEGACY=1";
 
 /// The latest frame determines status. A cumulative count cannot establish
 /// that a new resolution or a resumed scene actually evaluated.
@@ -585,7 +585,7 @@ pub fn status() -> String {
     match PAUSE.load(Relaxed) {
         MEMORY => {
             return format!(
-                "Paused for GPU memory. Waiting for {} stable frames.",
+                "Pausado por falta de VRAM. Esperando {} quadros estaveis.",
                 RECOVERY_FRAMES.load(Relaxed)
             );
         }
@@ -593,11 +593,11 @@ pub fn status() -> String {
         _ => {}
     }
     if !crate::dlss::on() {
-        return "Enable DLSS, FSR or XeSS upscaling to use Neural Rendering.".into();
+        return "Ligue o DLSS em Upscaler para usar a Renderizacao Neural.".into();
     }
     let applied = f32::from_bits(ACTIVE_SCALE.load(Acquire));
     if applied == 0.0 {
-        return "Waiting for depth and motion vectors from DLSS, FSR or XeSS.".into();
+        return "Esperando a profundidade e o movimento do DLSS.".into();
     }
     let active_passes = ACTIVE_PASSES.load(Relaxed);
     let requested = ACTIVE_REQUESTED_PASSES.load(Relaxed);
@@ -626,16 +626,16 @@ fn format_active_status(
     pending_rebuild: bool,
 ) -> String {
     let pass_tag = if active_passes < requested {
-        format!("{active_passes}x ({requested}x set)")
+        format!("{active_passes}x (pedido {requested}x)")
     } else {
         format!("{active_passes}x")
     };
     format!(
-        "{}: {}, {pass_tag}, {}, {}, {:.0}% strength.",
+        "{}: {}, {pass_tag}, {}, {}, forca {:.0}%.",
         if pending_rebuild {
-            "Updating"
+            "Atualizando"
         } else {
-            "Active"
+            "Ativo"
         },
         scale_name(applied_scale),
         style_name(active_style),
@@ -645,7 +645,7 @@ fn format_active_status(
 }
 
 fn scale_name(scale: f32) -> String {
-    format!("{:.0}% resolution", scale.min(1.0) * 100.0)
+    format!("resolucao {:.0}%", scale.min(1.0) * 100.0)
 }
 
 /// Keep the saved preference, but require fresh guides when upscaling resumes.
@@ -1020,7 +1020,29 @@ struct Constants {
     white: f32,
     max_ratio: f32,
     mix: f32,
-    pad: f32,
+    lights: f32,
+}
+
+/// The least of each channel of a light the model's change leaves, as a part.
+const LIGHTS_KEPT: f32 = 0.95;
+
+/// What the resolve keeps of a light the model darkens
+/// (`LARP_DLSS_NR_LIGHTS`, 0 to 1; 0 or `off` keeps nothing). Read once.
+fn lights() -> f32 {
+    static KEPT: OnceLock<f32> = OnceLock::new();
+    *KEPT.get_or_init(|| {
+        let kept = lights_kept(std::env::var("LARP_DLSS_NR_LIGHTS").ok().as_deref());
+        tracing::info!(kept, "DLSS neural rendering: the least of a light left when the model darkens it (LARP_DLSS_NR_LIGHTS)");
+        kept
+    })
+}
+
+fn lights_kept(value: Option<&str>) -> f32 {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("off") => 0.0,
+        Some(v) => v.parse::<f32>().ok().filter(|v| v.is_finite()).map_or(LIGHTS_KEPT, |v| v.clamp(0.0, 1.0)),
+        None => LIGHTS_KEPT,
+    }
 }
 
 const CONSTANT_WORDS: u32 = (size_of::<Constants>() / 4) as u32;
@@ -2292,7 +2314,7 @@ fn evaluate(
         white: crate::hdr::scene_paper_white(),
         max_ratio: MAX_RATIO,
         mix: strength(),
-        pad: 0.0,
+        lights: lights(),
     };
     // Each frame's descriptors in a slot of the ring of its own.
     let slot = (next % u64::from(VIEW_RING)) as u32 * VIEWS_PER_FRAME;
@@ -2531,9 +2553,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_part_of_a_light_kept_is_read_from_the_variable() {
+        for value in [None, Some(""), Some("x"), Some("nan")] {
+            assert_eq!(lights_kept(value), LIGHTS_KEPT, "{value:?}");
+        }
+        for (value, kept) in [("0", 0.0), ("off", 0.0), (" OFF ", 0.0), ("0.5", 0.5), ("1", 1.0), ("7", 1.0), ("-1", 0.0)] {
+            assert_eq!(lights_kept(Some(value)), kept, "{value}");
+        }
+    }
+
+    #[test]
     fn only_the_exact_direct_override_is_accepted() {
         assert!(DIRECT_PAUSE.len() <= 74);
-        assert!(DIRECT_PAUSE.contains("MFG Unlocker GPU hang risk"));
+        assert!(DIRECT_PAUSE.contains("MFG Unlocker pode travar"));
         assert!(DIRECT_PAUSE.contains("LARP_NR_DIRECT_LEGACY=1"));
         assert!(direct_override(Some("1")));
         for value in [None, Some(" 1 "), Some("true"), Some("on"), Some("0")] {
@@ -2926,34 +2958,34 @@ mod tests {
         let message = failure_status(&feature_creation_error(0xbad00001));
         assert_eq!(
             message,
-            "NR 0xbad00001. Check driver and Get Runtimes. Restart to retry."
+            "NR 0xbad00001. Confira o driver e os arquivos do DLSS. Reinicie o jogo."
         );
         assert!(message.chars().count() <= 74);
-        assert!(failure_status(&"x".repeat(56)).contains("local log"));
+        assert!(failure_status(&"x".repeat(57)).contains("no log"));
     }
 
     #[test]
     fn the_status_names_the_model_resolution() {
-        assert_eq!(scale_name(1.0), "100% resolution");
-        assert_eq!(scale_name(0.75), "75% resolution");
-        assert_eq!(scale_name(0.5), "50% resolution");
-        assert_eq!(scale_name(0.25), "25% resolution");
-        assert_eq!(style_name(STYLE_STANDARD), "standard");
+        assert_eq!(scale_name(1.0), "resolucao 100%");
+        assert_eq!(scale_name(0.75), "resolucao 75%");
+        assert_eq!(scale_name(0.5), "resolucao 50%");
+        assert_eq!(scale_name(0.25), "resolucao 25%");
+        assert_eq!(style_name(STYLE_STANDARD), "padrao");
         assert_eq!(style_name(STYLE_NATURAL), "natural");
-        assert_eq!(style_name(STYLE_CINEMATIC), "cinematic");
+        assert_eq!(style_name(STYLE_CINEMATIC), "cinema");
         assert_eq!(preset_name(PRESET_AUTO), "auto");
         assert_eq!(preset_name(PRESET_A), "A");
         assert_eq!(preset_name(PRESET_B), "B");
         let worst =
             format_active_status(1.0, 1, PASSES_MAX, STYLE_CINEMATIC, PRESET_AUTO, 1.0, true);
-        assert!(worst.contains("1x (3x set)"), "{worst}");
+        assert!(worst.contains("1x (pedido 3x)"), "{worst}");
         assert!(
             worst.chars().count() <= 72,
             "worst-case status must fit 72-column F10 row: {worst} ({})",
             worst.chars().count()
         );
         let single = format_active_status(0.75, 1, 1, STYLE_NATURAL, PRESET_B, 0.8, false);
-        assert!(single.contains("1x") && !single.contains("set"), "{single}");
+        assert!(single.contains("1x") && !single.contains("pedido"), "{single}");
     }
 
     #[test]

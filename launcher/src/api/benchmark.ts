@@ -13,6 +13,8 @@ export interface BenchmarkVariant {
   upscaler: string
   upscalerMode: string
   textureDetail: string
+  neuralRendering: string
+  hdr: string
 }
 
 /** One VIrage run as the launcher keeps it. Dates and durations are in seconds. */
@@ -51,6 +53,8 @@ export interface BenchmarkRequest {
   repeats: number
   warmup: boolean
   uncapped: boolean
+  /** Also measure the current settings, before the variants. */
+  current: boolean
   variants: BenchmarkVariant[]
 }
 

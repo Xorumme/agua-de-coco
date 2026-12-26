@@ -900,16 +900,32 @@ impl BeerWork {
             if self.stamp_logged.replace(verdict) == Some(verdict) {
                 return;
             }
-            tracing::info!(
-                frame = self.frame.sequence, generation = self.frame.generation,
-                serial = self.frame.id, matched, raw, energy = self.completed.energy,
-                layers_ok, layers_attempted,
-                evaluate = self.picture.id,
-                hit = self.hit(), reconstructed = self.reconstructed(), siblings = self.completed.siblings,
-                "LARP_RR_RAW_STAMP_VERDICT"
-            );
+            macro_rules! say {
+                ($level:ident) => {
+                    tracing::$level!(
+                        frame = self.frame.sequence, generation = self.frame.generation,
+                        serial = self.frame.id, matched, raw, energy = self.completed.energy,
+                        layers_ok, layers_attempted,
+                        evaluate = self.picture.id,
+                        hit = self.hit(), reconstructed = self.reconstructed(), siblings = self.completed.siblings,
+                        "LARP_RR_RAW_STAMP_VERDICT"
+                    )
+                };
+            }
+            if verdict_changed(&VERDICT_SAID, matched, raw) { say!(info) } else { say!(debug) }
         }
     }
+}
+
+/// The session's last verdict said at INFO: 0 for none yet, else 1 plus its two bits.
+static VERDICT_SAID: AtomicU8 = AtomicU8::new(0);
+
+/// Whether this verdict differs from the one said before. Every frame has a verdict: said for
+/// each at INFO they were 11,000 lines in nine minutes of play, with everything else lost
+/// between them.
+fn verdict_changed(said: &AtomicU8, matched: bool, raw: bool) -> bool {
+    let verdict = 1 + u8::from(matched) + 2 * u8::from(raw);
+    said.swap(verdict, Relaxed) != verdict
 }
 
 /// How many frames in a row may go wrong while the title hands its reflections on unfiltered
@@ -1559,13 +1575,13 @@ pub fn running() -> bool {
 /// For the settings menu: how raw reflections stand in this run; empty where they are not asked for.
 pub fn status() -> String {
     match phase() {
-        Phase::Raw => "Active. DLSS and Ray Reconstruction stay on while they run.",
+        Phase::Raw => "Ativos. O DLSS e o Ray Reconstruction ficam ligados junto.",
         Phase::Asked | Phase::Turned if overdue() => {
-            "A part of them failed and they could not be switched off. Restart the game."
+            "Uma parte falhou e nao deu para desligar. Reinicie o jogo."
         }
-        Phase::Asked | Phase::Turned => "A part of them failed. Switching to the game's own filters.",
-        Phase::Stopped => "Stopped for this run, the game's own filters are back. The next start tries again.",
-        Phase::None if configured() => "Not active. Needs DLSS with Ray Reconstruction at the start.",
+        Phase::Asked | Phase::Turned => "Uma parte falhou. Voltando aos filtros do proprio jogo.",
+        Phase::Stopped => "Parados nesta sessao, com os filtros do jogo. A proxima abertura tenta de novo.",
+        Phase::None if configured() => "Desligados. Precisam do DLSS com Ray Reconstruction na abertura.",
         Phase::None => "",
     }
     .to_owned()
@@ -3602,7 +3618,7 @@ pub(crate) mod tests {
         crate::queue::present_for_test(REPORTED_BACK);
         assert!(!finish_with(|_| 15), "and what came back are others");
         held();
-        assert!(status().contains("Switching to"), "{}", status());
+        assert!(status().contains("Voltando aos filtros"), "{}", status());
 
         crate::queue::present_for_test(REPORTED_BACK);
         dispatched(COMPUTE_TRACE, 16, Some(true));
@@ -3611,7 +3627,7 @@ pub(crate) mod tests {
         assert!(finish_with(|_| 16) && !finish_with(|_| 16));
         assert!(!running() && !watching() && !overdue() && history_epoch() > epoch);
         assert_eq!(stood_down(), Some("Ray Reconstruction refused a frame"));
-        assert!(status().contains("filters are back"), "{}", status());
+        assert!(status().contains("com os filtros do jogo"), "{}", status());
         assert!(!crate::rr::asked(), "the player's own choice counts again");
         crate::dlss::ask_upscaler(Some(crate::dlss::OWN));
         assert!(!crate::dlss::dlss_chosen());
@@ -3663,7 +3679,7 @@ pub(crate) mod tests {
     fn stays_overdue() {
         assert!(overdue() && !watching());
         held();
-        assert!(status().contains("could not be switched off"), "{}", status());
+        assert!(status().contains("nao deu para desligar"), "{}", status());
     }
 
     #[test]
@@ -3889,6 +3905,14 @@ pub(crate) mod tests {
         }
         work.log_stamp_verdict();
         assert_eq!(work.stamp_logged, Some((true, true, 1, 2)));
+    }
+
+    #[test]
+    fn a_verdict_is_said_only_when_it_changes() {
+        let said = AtomicU8::new(0);
+        let changes = [(true, true), (true, true), (true, false), (true, false), (true, true), (false, false), (false, false)]
+            .map(|(matched, raw)| verdict_changed(&said, matched, raw));
+        assert_eq!(changes, [true, false, true, false, true, true, false]);
     }
 
     #[test]

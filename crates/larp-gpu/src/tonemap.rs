@@ -48,8 +48,8 @@ pub fn asking() -> bool {
 
 pub fn status() -> String {
     match mode() {
-        ACES => format!("ACES tone mapping at {:.0} nits.", peak()),
-        REINHARD => format!("Reinhard tone mapping at {:.0} nits.", peak()),
+        ACES => format!("Curva ACES com teto de {:.0} nits.", peak()),
+        REINHARD => format!("Curva Reinhard com teto de {:.0} nits.", peak()),
         _ => String::new(),
     }
 }

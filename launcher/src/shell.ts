@@ -5,7 +5,8 @@ import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip
 import { applyGraphicsPreset, resetExperimental, undoGraphicsPreset } from './graphics-presets'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
-import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
+import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, setUpdateChannel, showPreviousVersions, showUpdate, updateLocksClose, updateMenu } from './updates'
+import { updateChannel } from './update-channel'
 import { icons, pathsReady } from './controls'
 import { refreshDisplays } from './displays'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
@@ -14,10 +15,12 @@ import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { resetPlaytime } from './pages/settings-launcher-rows'
 import { resetRemap } from './pages/remap'
+import { homePage, updateQuickGraphics } from './pages/home'
+import { currentPlace, filteringSettings, placeId, places } from './places'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { benchmarkPage } from './pages/benchmark'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
-import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
+import { gameFileWarning, launchNotices, playHeading, updateFactsBar, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
 import {
   drawSettingsTabContent,
@@ -73,7 +76,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
-  Play: { label: 'Play', icon: icons.play, page: playPage },
+  Play: { label: 'Play', icon: icons.play, page: homePage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
   Benchmark: { label: 'Benchmark', icon: icons.benchmark, page: benchmarkPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
@@ -109,7 +112,7 @@ function scheduleSplashDismiss(): void {
     return
   }
   if (splashStartedAt === null) return
-  // Dissolve as soon as Dawn's 483ms animation completes (no extra hold).
+  // Dissolve as soon as the 480 ms drop completes (no extra hold).
   const remaining = Math.max(0, 490 - (performance.now() - splashStartedAt))
   window.setTimeout(dismissSplashNow, remaining)
 }
@@ -139,7 +142,9 @@ function startBootSplash(): void {
 }
 
 function getPageTitleHtml(): string {
-  return esc(state.tab === 'Play' ? playHeading()[0] : t(state.tab))
+  if (state.tab === 'Play') return esc(playHeading()[0])
+  if (filteringSettings()) return tx(state.search.trim() ? 'Search results' : 'Changed settings')
+  return tx(currentPlace().label)
 }
 
 function getTopbarSubtitle(): string {
@@ -160,7 +165,7 @@ function getTopbarSubtitle(): string {
     case 'Benchmark':
       return t('Measure frame rates with VIrage and compare runs.')
     case 'Saves':
-      return t('VODKA backs up your saves before every import or update.')
+      return t('Agua de Coco backs up your saves before every import or update.')
     case 'Logs':
       return ''
   }
@@ -212,9 +217,12 @@ function updateChrome(): void {
   const pane = el('pane')
   if (pane) pane.inert = state.editingProfile || state.updateInstalling
   syncRunnerControls()
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav [role="tab"][data-tab]')) {
-    const selected = btn.dataset.tab === primaryTab()
-    btn.setAttribute('aria-selected', String(selected))
+  const here = placeId(currentPlace())
+  const frame = el('app-frame')
+  if (frame) frame.dataset.place = state.firstRunPending && state.tab === 'Play' ? 'setup' : currentPlace().id
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav [role="tab"]')) {
+    const selected = btn.id === here
+    btn.setAttribute('aria-selected', String(selected && !filteringSettings()))
     btn.tabIndex = selected ? 0 : -1
   }
 
@@ -362,7 +370,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'praia'
   }
 }
 
@@ -406,13 +414,12 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'praia'
   }
 
   scheduleColorSave()
 }
 
-const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
   get System() {
     return state.boot?.platform.actions.includes('benchmark')
@@ -422,7 +429,7 @@ const subTabs: Partial<Record<Tab, string[]>> = {
 }
 
 function primaryTab(): Tab {
-  return state.tab === 'Logs' || state.tab === 'Benchmark' ? 'System' : state.tab === 'Play' ? 'Settings' : state.tab
+  return state.tab === 'Logs' || state.tab === 'Benchmark' ? 'System' : state.tab
 }
 
 function sectionTabs(): string {
@@ -445,10 +452,12 @@ export function selectSub(label: string): void {
 }
 
 export function positionMarks(): void {
-  for (const mark of document.querySelectorAll<HTMLElement>('.slab, .ul')) {
+  for (const mark of document.querySelectorAll<HTMLElement>('.nav-mark, .ul')) {
     const selected = mark.parentElement?.querySelector<HTMLElement>('[aria-selected=true]')
     mark.style.setProperty('--x', (selected ? selected.offsetLeft : 0) + 'px')
     mark.style.setProperty('--w', (selected ? selected.offsetWidth : 0) + 'px')
+    mark.style.setProperty('--y', (selected ? selected.offsetTop : 0) + 'px')
+    mark.style.setProperty('--h', (selected ? selected.offsetHeight : 0) + 'px')
     // Paint the initial selection at full width. Only subsequent moves slide.
     if (selected && !mark.classList.contains('placed')) {
       mark.getBoundingClientRect()
@@ -495,11 +504,13 @@ function updateHints(): void {
 
 export function navigate(event: KeyboardEvent): boolean {
   if (event.isComposing || event.altKey || state.editingProfile) return false
-  if (event.ctrlKey && /^[1-4]$/.test(event.key)) {
-    selectTab(primary[Number(event.key) - 1], true)
+  if (event.ctrlKey && /^\d$/.test(event.key)) {
+    const place = places[(Number(event.key) + 9) % 10]
+    if (place) el(placeId(place))?.click()
   } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && /^[qe]$/i.test(event.key) &&
       !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, :is([contenteditable], :popover-open)')) {
-    const items = [...document.querySelectorAll<HTMLButtonElement>('.tab-track [role=tab]')]
+    const sections = [...document.querySelectorAll<HTMLButtonElement>('.tab-track [role=tab]')]
+    const items = sections.length ? sections : [...document.querySelectorAll<HTMLButtonElement>('.nav [role=tab]')]
     if (!items.length) return false
     const index = items.findIndex(item => item.getAttribute('aria-selected') === 'true')
     items[(index + (event.key.toLowerCase() === 'q' ? -1 : 1) + items.length) % items.length].click()
@@ -512,7 +523,6 @@ function renderPane(): void {
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
-  if (state.tab === 'Play' && !state.firstRunPending) state.tab = 'Settings'
   canvas.dataset.screen = state.tab
   canvas.dataset.sub = state.subTab
   const sub = el('section-tabs')!
@@ -531,7 +541,7 @@ function renderPane(): void {
   sub.hidden = !sub.innerHTML
 
   canvas.classList.toggle('is-console', state.tab === 'Logs')
-  pane.setAttribute('aria-labelledby', 'tab-' + primaryTab())
+  pane.setAttribute('aria-labelledby', placeId(currentPlace()))
 
   const { page } = pages[state.tab]
   const html = page.render()
@@ -628,12 +638,12 @@ function normalizeTab(value: string): Tab {
     case 'Mods':
     case 'System':
     case 'Logs': return value
-    default: return 'Settings'
+    default: return 'Play'
   }
 }
 
 function selectTab(destination: string, focus = false): void {
-  const next = destination === 'Play' && !state.firstRunPending ? 'Settings' : normalizeTab(destination)
+  const next = normalizeTab(destination)
   const sub = destination === 'Runtimes' ? 'Runtimes' : destination === 'Setup' ? 'Health'
     : next === 'Logs' || next === 'Benchmark' ? next
     : destination === 'Benchmark' ? 'Health'
@@ -655,7 +665,7 @@ function selectTab(destination: string, focus = false): void {
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
   }
-  if (focus) el('tab-' + primaryTab())?.focus()
+  if (focus) el(placeId(currentPlace()))?.focus()
   if (destination === 'Runtimes' && focus) el('runtime-section')?.scrollIntoView({ block: 'start' })
   if (destination === 'Setup') {
     const canvas = el('canvas')
@@ -794,7 +804,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
         row?.scrollIntoView({ block: 'center' })
       } else if (state.process?.active || state.process?.failed) selectTab('Logs')
       else if (!state.firstRunPending && gameFileWarning()) selectTab('Setup', true)
-      else selectTab(state.firstRunPending ? 'Play' : 'Settings')
+      else selectTab('Play')
       break
     case 'open-palette':
       setPaletteOpen(!state.paletteOpen)
@@ -815,7 +825,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(state.config.theme)
       const custom = hasCustomTokenOverrides(state.config.theme)
-      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('praia')
       applyThemeToDocument(state.config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -955,6 +965,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'previous-versions':
       await showPreviousVersions()
       break
+    case 'update-channel':
+      setUpdateChannel(triggerBtn?.dataset.channel === 'rc' ? 'rc' : 'stable')
+      renderPane()
+      el(`update-channel-${updateChannel()}`)?.focus()
+      break
     case 'check-update':
       await checkForUpdates(true)
       break
@@ -985,30 +1000,7 @@ async function syncWindowMaxState(): Promise<void> {
 
 let shellObserver: ResizeObserver | undefined
 
-function fitTopBar(): void {
-  const top = app.querySelector<HTMLElement>('.top')
-  const nav = top?.querySelector<HTMLElement>('.nav')
-  if (!top || !nav) return
-  // Measure only tab boxes. The animated slab and badge can extend beyond them.
-  const tabs = nav.querySelectorAll<HTMLElement>('.nv')
-  const overflows = () => {
-    const first = tabs[0].getBoundingClientRect()
-    const last = tabs[tabs.length - 1].getBoundingClientRect()
-    const span = Math.max(first.right, last.right) - Math.min(first.left, last.left)
-    const padding = parseFloat(getComputedStyle(nav).paddingInlineStart)
-    return span + 2 * padding > nav.getBoundingClientRect().width + 0.5
-  }
-  // Keep the official domain visible as long as the navigation fits.
-  top.classList.remove('compact-links', 'support-icons', 'icon-links')
-  if (!overflows()) return
-  top.classList.add('compact-links')
-  if (!overflows()) return
-  top.classList.add('support-icons')
-  if (overflows()) top.classList.add('icon-links')
-}
-
 function fitShell(): void {
-  fitTopBar()
   positionMarks()
   positionUpdateMenu()
 }
@@ -1018,56 +1010,48 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const websiteTitle = tx('Open the official VODKA website (vodka.build)')
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="588 545 360 363" width="30" height="30" aria-hidden="true" data-tauri-drag-region><g class="mark" fill="var(--accent, #ff7412)"><mask id="dawn-brand-cut" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" class="ink" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#dawn-brand-cut)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`
   closeDropdown(app)
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
-      <div class="titlebar" data-tauri-drag-region>
-        <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
-          <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
-          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
-          <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+      <aside class="side" data-tauri-drag-region>
+        <div class="side-brand" data-tauri-drag-region>
+          <img src="/brand/coco-128.png" width="128" height="128" alt="" draggable="false" data-tauri-drag-region>
+          <b data-tauri-drag-region>Agua de Coco</b>
         </div>
-      </div>
-
-      <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>VODKA</b></div>
-        <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
-          <span class="slab"></span>
-          ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
-            aria-selected="${id === primaryTab()}">${tx(id)}
-            ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
+        <nav class="nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
+          <span class="nav-mark"></span>
+          ${places.map(place => `<button type="button" class="nav-item" id="${placeId(place)}" role="tab" aria-controls="pane"
+            ${place.section ? `data-settings-tab="${place.section}"` : `data-tab="${place.tab}"`}
+            aria-selected="${place === currentPlace()}" title="${tx(place.label)}">${place.icon}<span>${tx(place.label)}</span>
+            ${place.id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
           </button>`).join('')}
         </nav>
-        <div class="grow" data-tauri-drag-region></div>
-        <div class="rail-links">
-          <button type="button" class="rail-link website" data-action="open-link" data-link="website" aria-label="${websiteTitle}" title="${websiteTitle}">
-            <span class="rail-link-icon">${icons.website}</span>
-            <span class="rail-link-text"><strong dir="ltr">vodka.build</strong><small>${tx('Official website')}</small></span>
-          </button>
-          <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" aria-label="${tx('Join Fluxer')}" title="${tx('Join the VODKA server on Fluxer')}">
-            <span class="rail-link-icon">${icons.fluxer}</span>
-            <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
-          </button>
-          <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" aria-label="${tx('Support VODKA')}" title="${tx('Support VODKA on Ko-fi')}">
-            <span class="rail-link-icon">${icons.kofi}</span>
-            <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
-          </button>
+        <div class="side-foot">
+          ${updateMenu()}
+          <button type="button" class="btn sm icon-only ghost" data-action="open-link" data-link="agua-de-coco"
+            aria-label="${tx('Project page')}" title="${tx('Project page')}">${icons.info}</button>
         </div>
-      </header>
-      <div id="section-tabs" class="tabs" hidden></div>
-      <main class="canvas" id="canvas">
-        <div class="canvas-inner">
-          <div class="notice error" id="core-mismatch" role="alert" hidden></div>
-          <div class="notice" id="notice" role="status" hidden></div>
-          <div class="launch-notices">${launchNotices()}</div>
-          ${renderLogActions()}
-          <div id="pane" role="tabpanel"></div>
+      </aside>
+      <div class="stage">
+        <div class="titlebar" data-tauri-drag-region>
+          <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
+            <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
+            <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
+            <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+          </div>
         </div>
-      </main>
-
-      ${actionbar()}
+        <div id="section-tabs" class="tabs" hidden></div>
+        <main class="canvas" id="canvas">
+          <div class="canvas-inner">
+            <div class="notice error" id="core-mismatch" role="alert" hidden></div>
+            <div class="notice" id="notice" role="status" hidden></div>
+            <div class="launch-notices">${launchNotices()}</div>
+            ${renderLogActions()}
+            <div id="pane" role="tabpanel"></div>
+          </div>
+        </main>
+        ${actionbar()}
+      </div>
       <div class="update-banner" id="update-progress" role="status" hidden></div>
     </div>
 
@@ -1102,7 +1086,8 @@ function mountShell(): void {
     if (entries.some(entry => entry.target !== menu)) fitShell()
     else positionUpdateMenu()
   })
-  shellObserver.observe(app.querySelector('.top')!)
+  shellObserver.observe(app.querySelector('.nav')!)
+  shellObserver.observe(app.querySelector('.stage')!)
   shellObserver.observe(menu)
   fitShell()
   for (const menu of app.querySelectorAll<HTMLElement>('.action-menu')) {

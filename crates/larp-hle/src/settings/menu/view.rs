@@ -102,20 +102,20 @@ fn hints(listening: bool, pad: bool) -> Vec<KeyHint> {
     };
     let menu = crate::modules::gameinput::mnk::vk_name(crate::modules::gameinput::menu_key());
     if pad {
-        return vec![hint(&["Esc"], "Cancel"), hint(&[&menu], "Hide")];
+        return vec![hint(&["Esc"], "Cancelar"), hint(&[&menu], "Fechar")];
     }
     if listening {
-        return vec![hint(&["Esc"], "Cancel"), hint(&["Delete"], "Clear"), hint(&[&menu], "Hide")];
+        return vec![hint(&["Esc"], "Cancelar"), hint(&["Delete"], "Limpar"), hint(&[&menu], "Fechar")];
     }
     vec![
-        hint(&["↑", "↓"], "Move"), hint(&["←", "→"], "Change"),
-        hint(&["Tab"], "Next tab"), hint(&[&menu], "Hide"),
+        hint(&["↑", "↓"], "Mover"), hint(&["←", "→"], "Mudar"),
+        hint(&["Tab"], "Proxima aba"), hint(&[&menu], "Fechar"),
     ]
 }
 
 fn value(opt: &Opt, number: Option<f64>) -> String {
     let Some(v) = number else {
-        return if opt.def.page == larp_game::settings::Page::Controller { change::default_text(opt) } else { "Game".into() };
+        return if opt.def.page == larp_game::settings::Page::Controller { change::default_text(opt) } else { "Do jogo".into() };
     };
     if let Some(c) = opt.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
         return catalog::choice(opt.def.key, c.text).into_owned();
@@ -130,7 +130,7 @@ fn value(opt: &Opt, number: Option<f64>) -> String {
 }
 
 /// A trigger's own strength that is not chosen: it goes with Trigger strength.
-const FOLLOWS: &str = "Match trigger strength";
+const FOLLOWS: &str = "Igual aos gatilhos";
 
 fn follows(s: &State, opt: &Opt) -> bool {
     opt.env.is_none()
@@ -172,11 +172,11 @@ fn setting(s: &State, item: Item) -> Setting {
             let tag = if let Some(text) = framegen::report(s, key).tag {
                 Some(Tag { text, warn: true })
             } else if opt.env.is_some() && !def.at_launch() {
-                Some("Environment".into())
+                Some("Variavel de ambiente".into())
             } else if opt.held().is_some() {
-                Some("Raw reflections".into())
+                Some("Reflexos detalhados".into())
             } else if waits_for_start(s, opt, saved) {
-                Some("Next start".into())
+                Some("Ao reiniciar".into())
             } else if follows(s, opt) {
                 // Its slider has only room for a number.
                 Some(FOLLOWS.into())
@@ -193,7 +193,7 @@ fn setting(s: &State, item: Item) -> Setting {
                 return Setting {
                     label: controls::words(id).0.into(),
                     control: Control::Fixed(value.into()),
-                    tag: Some("Environment".into()),
+                    tag: Some("Variavel de ambiente".into()),
                     changed: false,
                 };
             }
@@ -204,14 +204,14 @@ fn setting(s: &State, item: Item) -> Setting {
                 controls::control(id, pending, listening)
             };
             let changed = !controls::is_default(id);
-            let tag = controls::waits_for_start(id, pending).then(|| "Next start".into());
+            let tag = controls::waits_for_start(id, pending).then(|| "Ao reiniciar".into());
             Setting { label: controls::words(id).0.into(), control, tag, changed }
         }
         Item::Pad(at) => {
             let label = catalog::pad_words(at).label.into();
             let layout = change::Layout::read(s);
             let Some(a) = change::pad_action(at) else {
-                let text = if s.menu.armed { "Aperte de novo para restaurar" } else { "Reset" };
+                let text = if s.menu.armed { "Aperte de novo para restaurar" } else { "Restaurar" };
                 return Setting { label, control: Control::Button(text.into()), tag: None, changed: layout.any_moved() };
             };
             // The buttons that do the action, as a key row shows its keys.
@@ -226,7 +226,7 @@ fn setting(s: &State, item: Item) -> Setting {
 fn fixed_info(title: &str, about: &str, var: &str) -> Info {
     Info {
         title: title.into(),
-        about: format!("{about} The environment variable {var} fixes this value."),
+        about: format!("{about} A variavel de ambiente {var} fixa este valor."),
         ..Info::default()
     }
 }
@@ -254,9 +254,9 @@ fn info(s: &State, item: Item) -> Info {
                 };
             }
             let applies = match opt.when(s.live) {
-                When::Now => "Now",
-                When::Reset => "Now, the picture resets once",
-                When::Start(_) => "Next start",
+                When::Now => "Na hora",
+                When::Reset => "Na hora, a imagem pisca",
+                When::Start(_) => "Ao reiniciar o jogo",
             };
             facts = framegen::facts(s, key);
             let default = if key == framegen::GENERATOR {
@@ -275,7 +275,7 @@ fn info(s: &State, item: Item) -> Info {
             if id == Id::ResetDefaults {
                 return Info { title: label.into(), about: about.into(), ..Info::default() };
             }
-            let applies = if controls::next_start(id) { "Next start" } else { "Now" };
+            let applies = if controls::next_start(id) { "Ao reiniciar o jogo" } else { "Na hora" };
             let reset = s.menu.shown_index(item).is_some() || !controls::is_default(id);
             (label, about.into(), applies, controls::default_text(id), reset)
         }
@@ -285,21 +285,21 @@ fn info(s: &State, item: Item) -> Info {
                 return Info { title: words.label.into(), about: words.about.into(), ..Info::default() };
             };
             let default = crate::modules::gameinput::remap::name(a.button).to_owned();
-            (words.label, words.about.to_owned(), "Now", default, change::Layout::read(s).moved(&a))
+            (words.label, words.about.to_owned(), "Na hora", default, change::Layout::read(s).moved(&a))
         }
     };
-    facts.insert(0, ("Applies".into(), applies.into()));
-    facts.push(("Default".into(), default));
+    facts.insert(0, ("Vale".into(), applies.into()));
+    facts.push(("Padrao".into(), default));
     Info { title: title.into(), notice: report.notice, about, facts, reset }
 }
 
 pub(super) fn status(s: &State, item: Item) -> Option<Status> {
     let text = match item {
-        Item::Control(_) if s.menu.rebind.is_some() => "Press a key or Mouse1 to Mouse5.".into(),
+        Item::Control(_) if s.menu.rebind.is_some() => "Aperte uma tecla ou de Mouse1 a Mouse5.".into(),
         Item::Control(_) => controls::active().err()?.to_owned(),
-        Item::Pad(_) if s.menu.pad_rebind.is_some() => "Press a controller button within 5 seconds. Esc cancels.".into(),
+        Item::Pad(_) if s.menu.pad_rebind.is_some() => "Aperte um botao do controle em ate 5 segundos. Esc cancela.".into(),
         Item::Pad(_) if !crate::mouselook::pad_screens_supported() => {
-            "Button remapping is not active on this game version. Your choices are saved.".into()
+            "A troca de botoes nao funciona nesta versao do jogo. Suas escolhas ficam salvas.".into()
         }
         Item::Pad(_) => return None,
         Item::Option(key) => {
@@ -310,16 +310,16 @@ pub(super) fn status(s: &State, item: Item) -> Option<Status> {
             }
             if s.manager.is_none() && opt.def.target.in_block() && !opt.def.at_launch() {
                 return Some(Status {
-                    text: "This game build cannot apply this setting.".into(),
+                    text: "Esta versao do jogo nao aplica este ajuste.".into(),
                     problem: true,
                 });
             }
             if framegen::report(s, key).blocked && s.menu.frame_gen.running.is_none() {
-                return Some(Status { text: "Frame generation is not running.".into(), problem: true });
+                return Some(Status { text: "A geracao de quadros nao esta rodando.".into(), problem: true });
             }
             if waits_for_start(s, opt, opt.wanted) {
                 let running = opt.running.map(|i| opt.def.choices[i].value).or_else(|| default_value(s, opt));
-                format!("This run: {}", value(opt, running))
+                format!("Nesta sessao: {}", value(opt, running))
             } else {
                 crate::settings::ours_status(opt.def)
             }

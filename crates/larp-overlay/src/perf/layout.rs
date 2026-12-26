@@ -139,7 +139,7 @@ impl<'a> Layout<'a> {
         }
         if let Some((used, budget)) = full.shared.filter(|&(used, _)| used > 0) {
             let value = if budget > 0 {
-                format!("{:.1} of {:.1} GB", gb(used), gb(budget))
+                format!("{:.1} de {:.1} GB", gb(used), gb(budget))
             } else {
                 format!("{:.1} GB", gb(used))
             };
@@ -170,9 +170,9 @@ impl<'a> Layout<'a> {
 
     fn pipelines(&mut self, p: Pipelines) {
         self.push(9.0, 1.0, Block::Divider);
-        self.line(9.0, "Pipelines", format!("{} ready", count(p.ready)), false);
+        self.line(9.0, "Pipelines", format!("{} prontos", count(p.ready)), false);
         if p.making > 0 || p.queued > 0 {
-            self.line(1.0, "Em andamento", format!("{} building, {} queued", count(p.making), count(p.queued)), false);
+            self.line(1.0, "Em andamento", format!("{} fazendo, {} na fila", count(p.making), count(p.queued)), false);
         }
     }
 }
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn memory_legend_keeps_long_names_and_bar_order() {
-        let pools = ["Transmitido", "Texturas", "Ray Reconstruction", "Geracao de quadros", "Ray tracing", "Outros"]
+        let pools = ["Transmitidas", "Texturas", "Ray Reconstruction", "Geracao de quadros", "Ray tracing", "Outros"]
             .map(|name| Pool { name: name.into(), bytes: 1 << 30 });
         let width = 316.0 - 2.0 * PAD;
         let rows: Vec<_> = pool_rows(&pools, width).collect();

@@ -50,6 +50,8 @@ use crate::hostmem::Pool;
 
 pub(crate) mod placeline;
 mod observed;
+pub(crate) mod outputdetail;
+pub use outputdetail::{stream_distance, title_term_at};
 pub use observed::observe_settings;
 pub(crate) use observed::{observe_adapter, observed_vendor, vram_settings};
 
@@ -775,6 +777,29 @@ pub fn pressure_level() -> u32 {
     PRESSURE_LEVEL.load(Relaxed) as u32
 }
 
+/// The card's room now, for a setting that grows with it (`larp_hle::settings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardRoom {
+    /// What the process holds on the card ([`Figures::used`]).
+    pub used: u64,
+    /// What it may hold there ([`Figures::target`]).
+    pub target: u64,
+    /// The streaming pressure is up ([`pressure_level`]).
+    pub short: bool,
+    /// More is used than the system's budget allows.
+    pub over: bool,
+}
+
+/// [`CardRoom`] now. `None` while the system reports no budget.
+pub fn card_room() -> Option<CardRoom> {
+    pressure_figures(figures()).map(|f| CardRoom {
+        used: f.used,
+        target: f.target(),
+        short: pressure_level() != 0,
+        over: f.over_budget(),
+    })
+}
+
 /// The title's band choice is the layer's: [`ask_texture_drop`] reaches it.
 pub fn texture_drop_placed() {
     TEXTURE_DROP_PLACED.store(true, Relaxed);
@@ -785,7 +810,7 @@ pub fn texture_drop_status() -> String {
     if TEXTURE_DROP_PLACED.load(Relaxed) {
         String::new()
     } else {
-        "not in effect: the title's band choice is not the layer's on this build".to_owned()
+        "Sem efeito nesta versao do jogo.".to_owned()
     }
 }
 

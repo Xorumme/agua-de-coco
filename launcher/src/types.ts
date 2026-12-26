@@ -249,7 +249,7 @@ export interface LiveTelemetry {
 }
 
 export interface Bindings {
-  /** bindings.ini `Enabled`; false when the user turned VODKA's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
+  /** bindings.ini `Enabled`; false when the user turned Agua de Coco's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
   enabled: boolean
   sensitivity: number
   nativeAim: boolean
@@ -286,7 +286,7 @@ export interface SetupCheck {
   reboot: boolean
   /** Label of a button that opens the exact preview of a reversible change. */
   review?: string | null
-  /** VODKA's earlier change is still in place and can be undone. */
+  /** Agua de Coco's earlier change is still in place and can be undone. */
   restore?: boolean
   /** A change waits for a restart of Windows. */
   pendingRestart?: boolean

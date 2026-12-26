@@ -12,6 +12,8 @@ import { currentFit } from '../../vram-fit'
 import { settingCopy, type SettingCopy } from './copy'
 import { remapDefaultName } from '../remap'
 
+// Home shows a few of the same rows as the settings page.
+const rowArea = ':is(#settings-content, #home-rows)'
 const radioSelector = '[role=radio], .theme-chip'
 const choices = (row: Element) => [...row.querySelectorAll<HTMLButtonElement>(radioSelector)]
 const checked = (item: Element) => item.matches('[aria-checked=true], [aria-pressed=true]')
@@ -202,7 +204,7 @@ function defaultText(row: HTMLElement, key: string): string {
   if (typeof value === 'boolean') return switchLabels(key)[Number(value)]
   if (key === 'rememberWindowState') return t('On')
   if (key.startsWith('pad:')) return remapDefaultName(key)
-  if (key === 'theme') return t('VODKA')
+  if (key === 'theme') return t('Agua de Coco')
   if (key === 'preset') return t('Balanced')
   if (row.querySelector('[data-slider]')) return formatSliderReadout(key, 'default').text
   if (row.querySelector('[data-title-switch]')) return t('Off')
@@ -348,10 +350,10 @@ export function rowShortcut(event: KeyboardEvent): boolean {
   if (target.closest('input:not([type=range],[type=checkbox]), textarea, :is([contenteditable], :popover-open)'))
     return false
   const key = event.key
-  const rows = [...document.querySelectorAll<HTMLElement>('#settings-content .setting-row')].filter(
+  const rows = [...document.querySelectorAll<HTMLElement>(rowArea + ' .setting-row')].filter(
     (r) => r.getClientRects().length,
   )
-  const focused = document.activeElement?.closest<HTMLElement>('#settings-content .setting-row')
+  const focused = document.activeElement?.closest<HTMLElement>(rowArea + ' .setting-row')
   const index = focused ? rows.indexOf(focused) : rows.findIndex((r) => r.classList.contains('focused'))
   const row = target.closest('.looks') ? undefined : rows[index]
   if (!row) {

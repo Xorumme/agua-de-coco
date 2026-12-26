@@ -208,7 +208,7 @@ fn escape_cancels_even_when_confirm_releases_in_the_same_poll() {
         assert!(poll(&mut s, CONFIRM, true, &[0x0d]));
         assert!(poll(&mut s, confirm | BACK, true, &[0x1b]));
         assert!(s.menu.open && s.menu.rebind.is_none());
-        assert_eq!(s.menu.status.as_ref().map(|s| s.text.as_str()), Some("Rebind cancelled."));
+        assert_eq!(s.menu.status.as_ref().map(|s| s.text.as_str()), Some("Troca cancelada."));
         assert!(poll(&mut s, BACK, true, &[0x1b, b'K']));
         assert!(s.menu.open && s.menu.rebind.is_none());
     }
@@ -269,7 +269,7 @@ fn escape_beats_a_fresh_key_and_click_on_release_or_during_rebind() {
         assert!(poll(&mut s, BACK, true, &[b'W', b'K', 0x1b]));
         assert!(s.menu.open && s.menu.rebind.is_none());
         // A save attempt, including a failed one, reports a different note.
-        assert_eq!(s.menu.status.as_ref().map(|s| s.text.as_str()), Some("Rebind cancelled."));
+        assert_eq!(s.menu.status.as_ref().map(|s| s.text.as_str()), Some("Troca cancelada."));
         assert_eq!(mnk::take_rebind_mouse_vk(), None);
         assert!(poll(&mut s, BACK, true, &[b'W', b'K', 0x1b]));
         assert!(s.menu.open);
@@ -284,7 +284,7 @@ fn escape_beats_a_fresh_key_and_click_on_release_or_during_rebind() {
         assert!(!rb.wait_release);
         assert_eq!(rb.next_key(b"K"), Some(b'K'));
         assert!(poll(&mut s, BACK, true, &[0x1b]));
-        assert_eq!(s.menu.status.as_ref().map(|s| s.text.as_str()), Some("Rebind cancelled."));
+        assert_eq!(s.menu.status.as_ref().map(|s| s.text.as_str()), Some("Troca cancelada."));
     }
 }
 
@@ -514,7 +514,7 @@ fn a_frame_pacing_variable_wins_over_the_file_and_locks_the_row() {
     let v = s.menu.shown.as_ref().unwrap();
     let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
     assert_eq!(row.control, Control::Fixed("Desligado".into()));
-    assert_eq!(row.tag.as_ref().unwrap().text, "Environment");
+    assert_eq!(row.tag.as_ref().unwrap().text, "Variavel de ambiente");
     std::fs::remove_file(path).unwrap();
 }
 
@@ -658,7 +658,7 @@ fn pad_settings_and_f7_still_work_without_mouse_and_keyboard() {
     let v = s.menu.shown.as_ref().unwrap();
     let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
     assert_eq!(row.control, Control::Fixed("PlayStation".into()));
-    assert_eq!(row.tag, Some("Environment".into()));
+    assert_eq!(row.tag, Some("Variavel de ambiente".into()));
     assert!(!v.info.reset && v.info.about.contains("LARP_PROMPTS"));
     for action in [Action::Step(-1), Action::Reset] {
         assert!(!act(&mut s, action, Instant::now()));
@@ -702,7 +702,7 @@ fn a_controller_action_row_binds_the_next_button_pressed_and_swaps_like_a_key_ro
         presses.sort_unstable();
         presses == std::array::from_fn(|at| at)
     };
-    assert_eq!(setting(&s).label, "Sprint / Confirm");
+    assert_eq!(setting(&s).label, "Correr / Confirmar");
     assert_eq!(pad(&s), (vec![0], false));
     assert!(!setting(&s).changed);
     // No steps through a list.
@@ -712,7 +712,7 @@ fn a_controller_action_row_binds_the_next_button_pressed_and_swaps_like_a_key_ro
     s.menu.pad_buttons = 1;
     assert!(poll(&mut s, CONFIRM, true, &[]));
     assert_eq!(pad(&s), (vec![0], true));
-    assert!(s.menu.shown.as_ref().unwrap().hints[0].action == "Cancel");
+    assert!(s.menu.shown.as_ref().unwrap().hints[0].action == "Cancelar");
     assert!(poll(&mut s, CONFIRM, true, &[]));
     s.menu.pad_buttons = 0;
     assert!(poll(&mut s, 0, false, &[]));
@@ -724,7 +724,7 @@ fn a_controller_action_row_binds_the_next_button_pressed_and_swaps_like_a_key_ro
     assert_eq!((saved(&s, "controller_remap_triangle"), saved(&s, key)), (Some(1.0), Some(4.0)));
     assert_eq!(pad(&s), (vec![3], false));
     assert!(setting(&s).changed && whole(&s));
-    assert_eq!(s.menu.status.as_ref().unwrap().text, "Sprint / Confirm: Triangle / Y");
+    assert_eq!(s.menu.status.as_ref().unwrap().text, "Correr / Confirmar: Triangulo / Y");
     // On foot alone: the seats keep the buttons they had, each its own now.
     for set in ["drive", "boat", "fly", "drone"] {
         assert_eq!(saved(&s, &format!("controller_remap_{set}_cross")), Some(1.0), "{set}");
@@ -745,7 +745,7 @@ fn a_controller_action_row_binds_the_next_button_pressed_and_swaps_like_a_key_ro
     assert!(s.menu.pad_rebind.is_some());
     assert!(input::poll_at(&mut s, 0, false, &[], soon + Duration::from_secs(2)));
     assert!(s.menu.open && s.menu.pad_rebind.is_none());
-    assert!(s.menu.status.as_ref().unwrap().text.contains("5 seconds"));
+    assert!(s.menu.status.as_ref().unwrap().text.contains("5 segundos"));
     assert_eq!(pad(&s), (vec![3], false));
     // Circle binds like any other button, and does not close the menu: what it
     // did (Reload / Cancel) goes to Triangle.
@@ -866,7 +866,7 @@ fn each_seat_binds_apart_and_starts_with_the_remaps_made_before() {
     // goes to Cross and L3, which did the handbrake.
     bind_pad(&mut s, 14, 2);
     assert_eq!(pad_row(&mut s, 14), [2]);
-    assert_eq!(s.menu.status.as_ref().unwrap().text, "Handbrake: Square / X");
+    assert_eq!(s.menu.status.as_ref().unwrap().text, "Freio de mao: Quadrado / X");
     assert_eq!(remap_saved(&s, "controller_remap_drive_square"), Some(1.0));
     assert_eq!(remap_saved(&s, "controller_remap_drive_cross"), Some(3.0));
     assert_eq!(remap_saved(&s, "controller_remap_drive_l3"), Some(3.0));
@@ -950,7 +950,7 @@ fn a_remap_is_saved_in_one_write_or_not_at_all() {
     s.path = path.with_extension("missing").join("settings.ini");
     let failed = |s: &State| {
         let status = s.menu.status.as_ref().unwrap();
-        assert!(status.problem && status.text.starts_with("Could not save settings.ini."), "{}", status.text);
+        assert!(status.problem && status.text.starts_with("Nao consegui salvar o settings.ini."), "{}", status.text);
         assert_eq!((live(), opts(s), std::fs::read_to_string(&path).unwrap()), moved);
     };
     bind_pad(&mut s, 0, 1);
@@ -1025,7 +1025,7 @@ fn the_reset_row_puts_every_button_back_on_the_second_press() {
     press(&mut s, CONFIRM);
     assert!(!any_moved(&s));
     assert_eq!(remapped(&s), 0);
-    assert_eq!(s.menu.status.as_ref().unwrap().text, "Controller buttons reset.");
+    assert_eq!(s.menu.status.as_ref().unwrap().text, "Botoes do controle restaurados.");
     assert_eq!((pad_row(&mut s, 0), pad_row(&mut s, 14)), (vec![0], vec![0]));
     std::fs::remove_file(s.path).unwrap();
 }
@@ -1069,7 +1069,7 @@ fn dependent_rows_follow_the_preview_and_environment_pins_block_edits() {
     s.opts.iter_mut().find(|o| o.def.key == "hdr").unwrap().env = Some(("on".into(), 1.0));
     let v = view::build(&mut s);
     let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
-    assert_eq!(row.tag, Some("Environment".into()));
+    assert_eq!(row.tag, Some("Variavel de ambiente".into()));
     assert_eq!(row.control, Control::Fixed("Ligado".into()));
     assert!(!v.info.reset && v.info.about.contains("LARP_HDR"));
     for key in [CONFIRM, LEFT, RESET] {
@@ -1284,10 +1284,10 @@ fn losing_focus_disarms_the_keyboard_reset_and_refreshes_its_prompt() {
         let Row::Setting(row) = &view.rows[view.selected] else { panic!() };
         row.control.clone()
     };
-    assert_eq!(prompt(&s), Control::Button("Press again to reset".into()));
+    assert_eq!(prompt(&s), Control::Button("Aperte de novo para restaurar".into()));
     input::suspend_at(&mut s, Instant::now());
     assert!(s.menu.open && !s.menu.armed);
-    assert_eq!(prompt(&s), Control::Button("Reset".into()));
+    assert_eq!(prompt(&s), Control::Button("Restaurar".into()));
 }
 
 #[test]
@@ -1504,7 +1504,7 @@ fn overlay_environment_overrides_are_fixed_and_leave_the_file_alone() {
     let text = "[picture]\npanel_key = f12\npanel_position = top-right\nmenu_scale = 110%\noverlay_opacity = 95%\n";
     s.file = file::File::parse(text);
     s.opts = crate::settings::options(&s.path, &s.file);
-    for (key, label) in [("panel_key", "Page Down"), ("panel_position", "Bottom left"), ("menu_scale", "85%"), ("overlay_opacity", "55%")] {
+    for (key, label) in [("panel_key", "Page Down"), ("panel_position", "Canto inferior esquerdo"), ("menu_scale", "85%"), ("overlay_opacity", "55%")] {
         let opt = option(&s, key).unwrap();
         crate::settings::ours(opt.def, opt.written());
         select(&mut s, Tab::Display, Item::Option(key));
@@ -1548,11 +1548,11 @@ fn raw_reflections_lock_dlss_and_ray_reconstruction_and_nothing_else_turns_them_
         assert!(!matches!(shown(&s).0, Control::Fixed(_)), "{key} is free before the start");
     }
     assert!(arm(ArmReport { sites: ArmReport::ALL_SITES, hooks: 0, title: TitleMode::Beer, reason: "ok" }) && running());
-    for (key, value) in held.into_iter().zip(["DLSS", "On"]) {
+    for (key, value) in held.into_iter().zip(["DLSS", "Ligado"]) {
         select(&mut s, Tab::Graphics, Item::Option(key));
         let (control, notice) = shown(&s);
         assert_eq!(control, Control::Fixed(value.into()));
-        assert!(notice.unwrap().contains("turn off Raw reflections and restart"));
+        assert!(notice.unwrap().contains("desligue os Reflexos detalhados e reinicie"));
         for action in [Action::Press, Action::Reset, Action::Step(1), Action::Step(-1), Action::Fraction(0.0)] {
             assert!(!act(&mut s, action, Instant::now()), "{key} {action:?}");
         }
@@ -1569,10 +1569,10 @@ fn raw_reflections_lock_dlss_and_ray_reconstruction_and_nothing_else_turns_them_
     for key in held {
         select(&mut s, Tab::Graphics, Item::Option(key));
         let notice = shown(&s).1.unwrap();
-        assert!(notice.contains("until you restart") && notice.contains("off from the next start"), "{notice}");
+        assert!(notice.contains("ate voce reiniciar") && notice.contains("saem na proxima abertura"), "{notice}");
     }
     let status = |s: &State| view::status(s, Item::Option("raw_reflections")).unwrap();
-    assert!(!status(&s).problem && status(&s).text.starts_with("This run: On"));
+    assert!(!status(&s).problem && status(&s).text.starts_with("Nesta sessao: Ligado"));
     // Every value of the picture's own settings, frame generation and quality among them.
     for def in larp_game::settings::SETTINGS.iter().filter(|def| matches!(
         def.target,
@@ -1587,11 +1587,11 @@ fn raw_reflections_lock_dlss_and_ray_reconstruction_and_nothing_else_turns_them_
     }
     // They failed and could not be ended: that comes first, though they are already off in the file.
     larp_gpu::rrraw::overdue_from_now("a test");
-    assert!(status(&s).problem && status(&s).text.contains("Restart the game"));
+    assert!(status(&s).problem && status(&s).text.contains("Reinicie o jogo"));
     for key in held {
         select(&mut s, Tab::Graphics, Item::Option(key));
         let (control, notice) = shown(&s);
-        assert!(matches!(control, Control::Fixed(_)) && notice.unwrap().contains("could not be switched off"));
+        assert!(matches!(control, Control::Fixed(_)) && notice.unwrap().contains("nao deu para desligar"));
         assert!(!act(&mut s, Action::Press, Instant::now()), "{key}");
     }
     std::fs::remove_file(&s.path).unwrap();
@@ -1648,7 +1648,7 @@ fn a_pinned_generator_still_warns_when_it_is_not_loaded() {
         let v = s.menu.shown.as_ref().unwrap();
         let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
         assert_eq!(row.control, Control::Fixed(label.into()));
-        assert_eq!(row.tag.as_ref().unwrap().text, "Not installed");
-        assert!(v.info.notice.as_ref().unwrap().contains("not installed"));
+        assert_eq!(row.tag.as_ref().unwrap().text, "Nao instalado");
+        assert!(v.info.notice.as_ref().unwrap().contains("nao esta instalada"));
     }
 }

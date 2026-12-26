@@ -126,11 +126,7 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
 function renderSettings(): string {
   return `<div class="settings-shell">
     <div class="tabs">
-      <div class="tab-track" role="tablist" aria-label="${tx('Settings categories')}">
-        <span class="ul"></span>
-        ${settingsTabs.map(({ id, label }) => `<button type="button" role="tab" class="tab" id="category-${id}"
-          aria-controls="settings-content" data-settings-tab="${id}">${tx(label)}</button>`).join('')}
-      </div>
+      <h1 id="topbar-title" class="stage-title"></h1>
       <div class="grow"></div>
       <div class="search-wrap">
         <span class="search-icon">${icons.search}</span>
@@ -209,12 +205,12 @@ export function syncSettingsCounts(): void {
 
 let vramOpen = false
 
-function drawVramCard(): void {
+export function drawVramCard(): void {
   const host = el('vram-card')
   if (!host) return
   const filtering = !!state.search.trim() || state.changedOnly
   const tab = parents[state.settingsTab] ?? state.settingsTab
-  const html = filtering || ['graphics', 'display', 'advanced'].includes(tab) ? renderFitBar(currentFit(), vramOpen) : ''
+  const html = state.tab === 'Play' || filtering || ['graphics', 'display', 'advanced'].includes(tab) ? renderFitBar(currentFit(), vramOpen) : ''
   host.hidden = !html
   replaceContent(host, html)
   host.closest('.inspector')?.classList.toggle('vram-open', !!html && vramOpen)
@@ -226,14 +222,15 @@ export function toggleVramDetails(): void {
 }
 
 /** Open the setting behind a VRAM contributor, even from another tab or a filtered list. */
-export function revealSetting(key: string): void {
+export function revealSetting(key: string, selectTab: (tab: 'Settings') => void): void {
   if (!el('row-' + key)) {
     const section = settingsSections(state.definitions.values(), state.config?.linux ? pinKeys : []).find(item => item.keys.includes(key))
     if (!section) return
     state.search = ''
     state.changedOnly = false
     state.settingsTab = section.id
-    drawSettingsTabContent()
+    if (state.tab === 'Settings') drawSettingsTabContent()
+    else selectTab('Settings')
   }
   const row = el('row-' + key)
   if (!row) return
@@ -440,6 +437,7 @@ export function selectSettingsSection(section: SettingsTab, selectTab: (tab: 'Se
 }
 
 export function handleSettingsShortcut(event: KeyboardEvent): boolean {
+  if (state.tab === 'Play' && !state.firstRunPending) return !event.isComposing && rowShortcut(event)
   if (state.tab !== 'Settings' || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false
   if (event.key === 'Escape' && state.search) {
     state.search = ''

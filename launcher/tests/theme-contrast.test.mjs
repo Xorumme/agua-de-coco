@@ -27,9 +27,8 @@ function readable(label, foreground, background) {
 
 test('both pickers offer every named preset that needs no saved overrides', () => {
   assert.deepEqual(PALETTE_PRESETS.map(({ id, name }) => [id, name]), [
-    ['ember', 'Agua de Coco'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
+    ['praia', 'Agua de Coco'], ['ember', 'Ember'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
     ['vice', 'Vice'], ['ocean', 'Ocean'], ['leonida', 'Leonida'],
-    ['praia', 'Praia de Vice City'],
   ])
   for (const { id, tokens, scheme } of PALETTE_PRESETS) {
     const theme = buildThemeForPreset(id)

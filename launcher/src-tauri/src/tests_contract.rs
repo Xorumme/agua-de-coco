@@ -72,15 +72,15 @@ fn empty_config_has_the_windows_wire_defaults() {
         r#"{
         "activeProfile": "Default", "profiles": {},
         "rainFixDefaultV090": true,
-        "language": "auto",
+        "language": "pt-BR",
         "rememberWindowState": true,
-        "theme": {"preset": "ember", "colors": {}},
+        "theme": {"preset": "praia", "colors": {}},
         "paths": {
             "gameDir": "", "larpExe": "", "dataDir": "", "cacheDir": "",
             "bindings": "", "shaderReplace": "", "modsDir": ""
         },
         "launch": {
-            "console": "series-s", "resolution": "default", "skipIntro": true,
+            "console": "series-x", "resolution": "default", "skipIntro": true,
             "streamBudget": null, "cardBudget": null, "keptMipsMb": null,
             "ultimateEdition": false, "viceCityPack": false,
             "dlssPreset": "default", "rrPreset": "auto", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
@@ -131,27 +131,30 @@ fn initial_paths_distinguish_working_directory_portable_and_base() {
             assert!(!use_legacy_directory(&install, false));
             fs::create_dir(install.join("cache")).unwrap();
             fs::create_dir(install.join("data")).unwrap();
-            fs::write(install.join("vodka.exe"), "").unwrap();
+            fs::write(install.join("aguadecoco.exe"), "").unwrap();
             fs::write(install.join(GAME_EXE), "").unwrap();
             assert_eq!(initial().game_dir, install);
             assert_eq!(initial().data_dir, install.join("data"));
 
             fs::write(game.join(GAME_EXE), "").unwrap();
             fs::write(game.join("bindings.ini"), "").unwrap();
-            fs::write(game.join("vodka.exe"), "").unwrap();
+            fs::write(game.join("aguadecoco.exe"), "").unwrap();
             fs::create_dir(game.join("data")).unwrap();
             fs::create_dir(game.join("cache")).unwrap();
             assert_eq!(
                 initial(),
                 Paths {
                     game_dir: game.clone(),
-                    larp_exe: install.join("vodka.exe"),
+                    larp_exe: install.join("aguadecoco.exe"),
                     bindings: game.join("bindings.ini"),
-                    data_dir: game.join("data"),
+                    // Beside the core, like the .bat: never the game folder's own.
+                    data_dir: install.join("data"),
                     cache_dir: install.join("cache"),
                     ..Paths::default()
                 }
             );
+            fs::write(install.join("bindings.ini"), "").unwrap();
+            assert_eq!(initial().bindings, install.join("bindings.ini"), "the core reads its own first");
             assert!(!base.exists());
         },
     );
@@ -211,18 +214,18 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     let old = root.join("old");
     fs::create_dir(&old).unwrap();
     let stamp = format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"));
-    fs::write(old.join("vodka.exe"), &stamp).unwrap();
-    fs::write(root.join("vodka.exe"), &stamp).unwrap();
+    fs::write(old.join("aguadecoco.exe"), &stamp).unwrap();
+    fs::write(root.join("aguadecoco.exe"), &stamp).unwrap();
     let mut paths = Paths {
         larp_exe: old.join("LARP.EXE"),
         ..Paths::default()
     };
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, old.join("vodka.exe"));
+    assert_eq!(paths.larp_exe, old.join("aguadecoco.exe"));
     assert!(!config::migrate_core_exe(&mut paths, Some(root)));
     paths.larp_exe = old.join("missing.exe");
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
-    assert_eq!(paths.larp_exe, root.join("vodka.exe"));
+    assert_eq!(paths.larp_exe, root.join("aguadecoco.exe"));
 
     for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(
@@ -236,8 +239,8 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
         )
         .unwrap();
         let loaded = Config::load(root).unwrap();
-        assert_eq!(loaded.paths.larp_exe, old.join("vodka.exe"));
-        assert_eq!(loaded.language, "auto");
+        assert_eq!(loaded.paths.larp_exe, old.join("aguadecoco.exe"));
+        assert_eq!(loaded.language, "pt-BR");
         assert_eq!(loaded.launch.game_language, "auto");
         assert_eq!(loaded.launch.rt, "hardware");
         assert_eq!(loaded.launch.console, "series-x");
@@ -254,7 +257,7 @@ fn launcher_palettes_and_legacy_colors_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::default();
     for preset in [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk",
+        "praia", "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk",
     ] {
         config.theme.preset = preset.into();
         config.save(dir.path()).unwrap();

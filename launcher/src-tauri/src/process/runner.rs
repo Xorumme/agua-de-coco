@@ -17,12 +17,12 @@ fn clarify_umu_probe(line: &mut Line, core: &Path) {
     if line.source == "stderr"
         && let Some(path) = line.text.strip_prefix("WARNING: Executable not found: Z:")
         && core.is_absolute()
-        && core.file_name().is_some_and(|name| name == "vodka.exe")
+        && core.file_name().is_some_and(|name| name == "aguadecoco.exe")
         && core.to_str().is_some_and(|native| native.replace('/', "\\") == path)
         && core.symlink_metadata().is_ok_and(|m| m.is_file())
         && File::open(core).is_ok()
     {
-        line.text = "umu could not check the Wine path. The launcher verified vodka.exe on Linux.".into();
+        line.text = "umu could not check the Wine path. The launcher verified aguadecoco.exe on Linux.".into();
     }
 }
 
@@ -44,7 +44,7 @@ fn open_launcher_log(logs: &Path) -> std::io::Result<File> {
 
 /// Warns in Logs before Play / Prepare Shaders when foreign
 /// files (such as Victory/ReVictory or LarpCity shader packs) are mixed into
-/// VODKA's `shader-replace/` folder.
+/// Agua de Coco's `shader-replace/` folder.
 pub(super) fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     let Some(dir) = crate::pcsetup::resolve_shader_replace_dir(config, root) else {
         return;
@@ -492,13 +492,13 @@ impl Runner {
         }
         if report.diagnostics.preparation.console_rejected {
             anyhow::bail!(
-                "The selected vodka.exe is from an older release that does not support --console. Choose the bundled vodka.exe in Settings → Launcher → Folders → VODKA core."
+                "The selected aguadecoco.exe is from an older release that does not support --console. Choose the bundled aguadecoco.exe in Settings → Launcher → Folders → Agua de Coco core."
             );
         }
         if report.unknown_prepare {
             ensure!(
                 mode != "balanced",
-                "Balanced requires a newer VODKA core. Update or choose Fast or Full."
+                "Balanced requires a newer Agua de Coco core. Update or choose Fast or Full."
             );
         }
         Ok(report.unknown_prepare)
@@ -602,7 +602,7 @@ impl Runner {
                 diagnostics.observe(output.status.kind, line, &lower);
                 if crate::platform::WRAPPED && output.status.kind == Kind::Shaders {
                     if log_file.is_none()
-                        && let Some(path) = line.text.strip_prefix("VODKA log: ")
+                        && let Some(path) = line.text.strip_prefix("Agua de Coco log: ")
                     {
                         let trimmed = path.trim();
                         if !trimmed.is_empty() {
@@ -685,7 +685,7 @@ fn umu_probe_requires_the_exact_readable_proton_core() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Games & Tools");
     fs::create_dir(&root).unwrap();
-    let core = root.join("vodka.exe");
+    let core = root.join("aguadecoco.exe");
     let mut command = Command::new("bash");
     command.env("VODKA_EXPECTED_CORE", &core).env("VODKA_RUNNER", "wine");
     assert!(proton_core(&command).is_none());
@@ -702,7 +702,7 @@ fn umu_probe_requires_the_exact_readable_proton_core() {
     };
     assert_eq!(check("stderr", &warning), warning);
     fs::write(&core, b"fixture").unwrap();
-    assert!(check("stderr", &warning).contains("verified vodka.exe"));
+    assert!(check("stderr", &warning).contains("verified aguadecoco.exe"));
     assert_eq!(check("stdout", &warning), warning);
     for other in [
         warning.replace("Games", "Other"),
@@ -795,7 +795,7 @@ fn a_stop_during_the_checks_keeps_the_last_failed_attempt() {
         crate::diagnostics::report_for_tests(&Config::default(), temp.path(), &history)
     };
     let mut launch = Config::default().launch;
-    launch.console = "series-x".into();
+    launch.console = "series-s".into();
     {
         let mut history = runner.history.lock().unwrap();
         let first = history.begin(Kind::Play);
@@ -815,7 +815,7 @@ fn a_stop_during_the_checks_keeps_the_last_failed_attempt() {
     assert!(text.contains(", stopped from the launcher\n"));
     assert!(text.contains("Last failed attempt: #1 Play, "));
     assert!(text.contains("failed: The graphics driver stopped responding.\n"));
-    assert!(text.contains("  Launch settings: as current except console=\"series-x\"\n"));
+    assert!(text.contains("  Launch settings: as current except console=\"series-s\"\n"));
 
     // A real error before the process starts is still a failure.
     let operation = runner.reserve(Kind::Play).unwrap();

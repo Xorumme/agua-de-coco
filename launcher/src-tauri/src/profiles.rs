@@ -1519,7 +1519,12 @@ mod tests {
             .map(|def| def.key)
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, include_str!("profile_keys_0.9.1.txt").lines().collect::<Vec<_>>());
+        // Ours, on top of Vodka's 0.9.1: every release of Agua de Coco reads
+        // them. A Vodka launcher refuses a profile that carries one.
+        let ours = ["fg_hud_sharp", "hdr_tonemap", "hdr_tonemap_peak", "texture_bias"];
+        let mut known: Vec<_> = include_str!("profile_keys_0.9.1.txt").lines().chain(ours).collect();
+        known.sort_unstable();
+        assert_eq!(keys, known);
     }
 
     #[test]
