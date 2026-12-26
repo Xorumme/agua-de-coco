@@ -17,8 +17,6 @@ if not exist "%MOTOR%" set "MOTOR=%~dp0vodka.exe"
 if not exist "%MOTOR%" goto :erro_motor
 
 if exist "%~dp0jogo.txt" goto :ler_jogo
-set "JOGO="
-if exist "%JOGO%" goto :rodar
 goto :perguntar
 
 :ler_jogo
@@ -27,7 +25,7 @@ if exist "%JOGO%" goto :rodar
 goto :perguntar
 
 :perguntar
-echo Nao achei o jogo automaticamente.
+echo Primeira vez: preciso saber onde esta o seu jogo.
 echo.
 set /p JOGO=Cole o caminho completo do game_scarlett_master.exe: 
 if not exist "%JOGO%" goto :erro_jogo
