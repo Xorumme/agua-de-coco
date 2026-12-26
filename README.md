@@ -25,9 +25,21 @@ decifrar dezenas de opções em inglês.
 ## Nosso foco
 
 - **Imagem primeiro.** Nitidez, HDR e luz vêm antes de números altos de FPS.
-- **30 FPS estáveis.** Preferimos um quadro constante a um pico bonito no contador.
+- **Quadro constante.** Preferimos estabilidade a um pico bonito no contador.
 - **Tudo em português.** O menu do jogo e o launcher são feitos para quem fala português.
 - **Placas NVIDIA RTX.** Os ajustes giram em torno do DLSS e da reconstrução de raios.
+
+### Nossas metas
+
+Sempre em 4K com DLSS Qualidade (imagem gerada em 1440p e ampliada para 4K) e **sempre com HDR**:
+
+| Meta | DLSS 5 | FPS |
+|---|---|---|
+| Agora | Ligado | 30 estáveis |
+| Agora | Desligado | 60 |
+| Futuro | Ligado | 60 |
+
+São metas, não promessas: ainda estamos trabalhando para chegar a cada uma delas.
 
 ## Testado em um só PC
 
