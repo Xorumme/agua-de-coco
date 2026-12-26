@@ -7,8 +7,7 @@ preset=nome;chave=hex;chave=hex;...
 ```
 
 Cada chave sobrescreve o preset. Chave inválida é ignorada em silêncio.
-Funciona em binário compilado sem mudança de código — não precisa recompilar
-para trocar de tema.
+Não é preciso recompilar para trocar de tema.
 
 ## Paleta
 
@@ -49,12 +48,7 @@ O código traz `ember`, `obsidian`, `paper`, `vice`, `ocean`, `leonida`, `zinc`,
 set "LARP_OVERLAY_THEME=vice"
 ```
 
-## Cuidado com o launcher
+## Launcher ou `.bat`
 
-Se o jogo for aberto pelo `vodka-launcher.exe`, o launcher **sobrescreve**
-`LARP_OVERLAY_THEME` com o tema do próprio `launcher-config.json`
-(`process/environment.rs`). Nesse caso o tema tem de ser escolhido no launcher,
-não na variável.
-
-O `Agua de Coco.bat` roda o motor direto, sem launcher, e por isso respeita a
-variável.
+- **Pelo launcher:** vale o tema escolhido no próprio launcher, que substitui a variável.
+- **Pelo `Agua de Coco.bat`:** vale a variável definida no arquivo.
