@@ -83,6 +83,6 @@ Código aberto sob a licença [GPL-3.0-or-later](LICENSE). Bibliotecas de tercei
 ---
 
 <div align="center">
-<sub>Projeto não oficial, sem relação com a Rockstar Games ou a Take-Two Interactive.<br>
+<sub>Projeto independente e não oficial, feito por fã.<br>
 Nenhum arquivo do jogo é distribuído aqui. É preciso ter a sua própria cópia.</sub>
 </div>
