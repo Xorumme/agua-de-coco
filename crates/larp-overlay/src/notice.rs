@@ -4,7 +4,7 @@
 use crate::canvas::{Canvas, Picture, SLANT};
 use crate::geometry::{Point, Rect, Size};
 use crate::text::{self, Face, TextStyle};
-use crate::theme::Theme;
+use crate::theme::{Rgb, Theme};
 use crate::{KeyHint, Limiter, count, widgets};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +15,29 @@ pub enum Notice {
     Limiter(Limiter),
     /// Work before or during play, with a bar while its length is known.
     Progress { headline: String, detail: Option<String>, done: Option<(u64, u64)>, warning: Option<String> },
+    /// An achievement, at the top right.
+    Trophy { heading: String, title: String, detail: String, badge: String, tier: TrophyTier },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrophyTier {
+    Bronze,
+    Silver,
+    Gold,
+    Platinum,
+}
+
+impl TrophyTier {
+    /// The metal: its face and its darker rim.
+    fn metal(self) -> (Rgb, Rgb) {
+        let (face, rim) = match self {
+            Self::Bronze => (0xd9925f, 0x8f5230),
+            Self::Silver => (0xd3dae2, 0x7f8b99),
+            Self::Gold => (0xf4c653, 0xa87716),
+            Self::Platinum => (0xb5e4f2, 0x4f8fa8),
+        };
+        (Rgb::hex(face), Rgb::hex(rim))
+    }
 }
 
 impl Notice {
@@ -32,9 +55,12 @@ impl Notice {
         let layout = self.layout(most);
         let Size { width, height } = layout.size;
         let mut canvas = Canvas::panel(layout.size, scale, theme.bg, opacity);
-        canvas.outline(Rect::new(0.0, 0.0, width, height), 10.0, 1.0, theme.line);
+        canvas.outline(Rect::new(0.0, 0.0, width, height), 10.0, 2.0, theme.frame());
         if matches!(self, Self::Warning { .. }) {
             warning_icon(&mut canvas, theme, height);
+        }
+        if let Self::Trophy { tier, .. } = self {
+            medal(&mut canvas, *tier, Point::new(MEDAL, height / 2.0));
         }
         for line in layout.lines {
             let colour = match line.tone {
@@ -61,6 +87,7 @@ impl Notice {
             Self::Progress { headline, detail, done, warning } => {
                 progress(headline, detail.as_deref(), *done, warning.as_deref())
             }
+            Self::Trophy { heading, title, detail, badge, .. } => trophy(heading, title, detail, badge, most),
         }
     }
 }
@@ -112,6 +139,51 @@ fn warning_icon(canvas: &mut Canvas, theme: &Theme, height: f32) {
     canvas.line(&[top, point(2.8, 20.0), point(21.2, 20.0), top], 2.6 * unit, theme.on_warn);
     canvas.line(&[point(12.0, 10.5), point(12.0, 14.5)], 2.6 * unit, theme.on_warn);
     canvas.circle(point(12.0, 17.25), 1.3 * unit, theme.on_warn);
+}
+
+/// The medal's centre, from the left.
+const MEDAL: f32 = 46.0;
+
+/// A cup in relief on a round medal.
+fn medal(c: &mut Canvas, tier: TrophyTier, at: Point) {
+    let (face, rim) = tier.metal();
+    c.circle(at, 28.0, rim);
+    c.circle(at, 25.0, face);
+    let p = |x: f32, y: f32| Point::new(at.x + x, at.y + y);
+    for side in [-1.0, 1.0] {
+        let handle = [p(side * 8.0, -10.0), p(side * 13.5, -9.5), p(side * 13.0, -4.0), p(side * 6.0, 1.0)];
+        c.line(&handle, 2.4, rim);
+    }
+    c.polygon(&[p(-9.5, -13.0), p(9.5, -13.0), p(8.6, -4.0), p(3.6, 3.0), p(-3.6, 3.0), p(-8.6, -4.0)], rim);
+    c.fill(Rect::new(at.x - 1.8, at.y + 2.0, 3.6, 7.0), rim);
+    c.fill(Rect::new(at.x - 7.5, at.y + 9.0, 15.0, 4.0), rim);
+    // The light on the cup's left side.
+    c.line(&[p(-5.6, -10.0), p(-4.8, -4.5)], 2.0, face);
+}
+
+fn trophy(heading: &str, title: &str, detail: &str, badge: &str, most: f32) -> Layout<'static> {
+    const TITLE: TextStyle = TextStyle::new(Face::Display, 20.0);
+    const SMALL: TextStyle = TextStyle::new(Face::Regular, 14.0);
+    const BADGE: TextStyle = TextStyle::new(Face::SemiBold, 14.0);
+    const LEFT: f32 = MEDAL + 28.0 + 16.0;
+    const PAD: f32 = 20.0;
+    let mut layout = Layout::default();
+    let width = 420.0_f32.min(most);
+    let room = (width - LEFT - PAD).max(0.0);
+    let badge_x = width - PAD - text::measure(badge, BADGE);
+    layout.line(LEFT, 23.0, text::fit(heading, SMALL, (badge_x - LEFT - 12.0).max(0.0)), SMALL, Tone::Muted);
+    layout.line(badge_x, 23.0, badge.to_owned(), BADGE, Tone::Normal);
+    let mut y = 48.0;
+    for line in text::wrap(title, TITLE, room, 2) {
+        layout.line(LEFT, y, line, TITLE, Tone::Normal);
+        y += 25.0;
+    }
+    for line in text::wrap(detail, SMALL, room, 2) {
+        layout.line(LEFT, y, line, SMALL, Tone::Muted);
+        y += 19.0;
+    }
+    layout.size = Size::new(width, (y - 25.0 + 14.0 + 20.0).max(86.0));
+    layout
 }
 
 fn warning<'a>(headline: &str, detail: &str, keys: &'a [KeyHint], most: f32) -> Layout<'a> {
@@ -225,6 +297,25 @@ mod tests {
             let picture = notice.draw(&Theme::EMBER, scale, most);
             assert_eq!(picture.width, (size.width * scale).round().max(1.0) as u32);
             assert_eq!(picture.height, (size.height * scale).round().max(1.0) as u32);
+        }
+    }
+
+    #[test]
+    fn trophy_cards_hold_long_names_inside_the_frame() {
+        for (title, detail) in [("Trust", ""), ("You Gotta Know When to Get Off", "Roube 3 lojas seguidas com o parceiro sem perder o nivel de procurado.")] {
+            let notice = Notice::Trophy {
+                heading: "Conquista secreta desbloqueada".into(), title: title.into(), detail: detail.into(),
+                badge: "Bronze · 20G".into(), tier: TrophyTier::Gold,
+            };
+            for most in [320.0, 420.0, 2000.0] {
+                check_picture(&notice, most);
+                let layout = notice.layout(most);
+                assert!(layout.size.width <= 420.0 && layout.size.height >= 86.0);
+                for line in &layout.lines {
+                    assert!(line.at.x + text::measure(&line.text, line.style) <= layout.size.width - 19.0, "{}", line.text);
+                    assert!(line.at.y < layout.size.height - 10.0);
+                }
+            }
         }
     }
 

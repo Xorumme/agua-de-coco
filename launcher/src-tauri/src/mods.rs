@@ -976,7 +976,7 @@ mod tests {
             );
             assert_eq!(config.launch.disable_native_mods, active == "Custom");
             config = serde_json::from_slice(&bytes)?;
-            config.language = "de".into();
+            config.language = "en".into();
             config.save(base)?;
             assert_eq!(before, fs::read(sidecar)?);
             assert_eq!(summary(base)?.active, active);

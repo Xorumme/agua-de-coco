@@ -344,6 +344,7 @@ fn main() -> Result<()> {
     if let Some(low_memory) = low_memory {
         low_memory.log("at the start");
     }
+    larp_gpu::pgo::start();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = cli.unwrap_or_else(|error| {

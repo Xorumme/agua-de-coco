@@ -193,6 +193,8 @@ export const settingCopy: Record<string, SettingCopy> = {
   first_person_key: { label: 'First-person key' },
   panel_key: { label: 'Performance overlay key' },
   perf_alerts: { label: 'Performance alerts' },
+  achievements: { label: 'Achievements' },
+  achievement_volume: { label: 'Achievement sound volume' },
   hidePipelineBanner: {
     label: 'Shader progress bar',
     description: 'Shows progress while the game compiles shaders in the background.',

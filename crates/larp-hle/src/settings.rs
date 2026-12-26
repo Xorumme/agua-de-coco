@@ -499,6 +499,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 }
             }
         }
+        Target::Achievements => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "silent" => Some(1.0),
+            "on" | "1" => Some(2.0),
+            _ => None,
+        },
+        Target::AchievementVolume => parse_panel_scale_env(&text, 0, 100),
         Target::PanelScale => match s.key {
             "panel_position" => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
             "menu_scale" => parse_panel_scale_env(&text, 75, 115),
@@ -629,6 +636,8 @@ fn ours(def: &Setting, value: Option<f64>) {
             use larp_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
         }
+        Target::Achievements => crate::modules::achievements::set_mode(value),
+        Target::AchievementVolume => crate::modules::achievements::set_volume(value),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -703,6 +712,8 @@ fn ours_status(def: &Setting) -> String {
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
+        | Target::Achievements
+        | Target::AchievementVolume
         | Target::PerfOverlay
         | Target::PanelKey(_)
         | Target::Controller(_)
@@ -1212,6 +1223,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TrafficDensity
             | Target::ColorFilter
             | Target::PanelScale
+            | Target::Achievements
+            | Target::AchievementVolume
             | Target::PerfOverlay
             | Target::PanelKey(_)
             | Target::RainFix
@@ -1279,6 +1292,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TrafficDensity
             | Target::ColorFilter
             | Target::PanelScale
+            | Target::Achievements
+            | Target::AchievementVolume
             | Target::PerfOverlay
             | Target::PanelKey(_)
             | Target::RainFix
@@ -2703,7 +2718,9 @@ mod tests {
         };
         press(TOGGLE);
         press(NEXT_PAGE);
-        press(UP); // Wrap to performance alerts at the bottom of Display.
+        press(UP); // Wrap to the achievements at the bottom of Display.
+        press(UP);
+        press(UP); // Performance alerts
         for (action, label, mode) in [
             (LEFT, "auto", Mode::Auto),
             (LEFT, "off", Mode::Off),
@@ -2773,6 +2790,8 @@ mod tests {
         };
         press(TOGGLE);
         press(NEXT_PAGE);
+        press(UP); // Achievement volume
+        press(UP); // Achievements
         press(UP);
         press(UP); // Overlay opacity
         press(UP); // Settings menu size

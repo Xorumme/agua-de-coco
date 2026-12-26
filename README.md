@@ -57,20 +57,18 @@ Placas AMD e Intel não foram testadas.
 
 ## Onde estamos
 
-O projeto está em **fase de testes**, a caminho da primeira versão estável, a **0.1.0**.
-
-A versão atual, **0.1-rc.5**, traz um launcher novo:
+A **0.1.0** é a primeira versão estável. Traz visual próprio, conquistas com aviso na tela e um motor mais regular:
 
 <div align="center">
-<img src="docs/imagens/launcher.png" alt="Tela de gráficos do novo launcher, com as predefinições de qualidade" width="820">
+<img src="docs/imagens/launcher.png" alt="Tela inicial do launcher, com o tema de praia e as predefinições de qualidade" width="820">
 </div>
 
 **Onde o desempenho está hoje**, em 4K com DLSS Qualidade, HDR e ray tracing:
 
 | DLSS 5 | Média | 1% mais lento |
 |---|---|---|
-| Ligado | 32,4 FPS | 23,1 FPS |
-| Desligado | 38,4 FPS | 26,5 FPS |
+| Ligado | 32,7 FPS | 24,4 FPS |
+| Desligado | 39,2 FPS | 28,2 FPS |
 
 Os detalhes estão nas [notas da versão](PATCH-NOTES.md#resultados-do-benchmark).
 

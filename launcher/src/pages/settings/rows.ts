@@ -40,7 +40,7 @@ function renderAppearanceSection(): string {
   const langSelectHtml = `
     <div class="select-wrap">
       <select id="launcher-language" class="select-native" data-launcher-language="1">
-        ${LAUNCHER_LANGUAGES.map(([code, label]) => `<option value="${esc(code)}"${currentLang === code ? ' selected' : ''}>${esc(code === 'auto' ? t(label) : label)}</option>`).join('')}
+        ${LAUNCHER_LANGUAGES.map(([code, label]) => `<option value="${esc(code)}"${currentLang === code ? ' selected' : ''}>${esc(label)}</option>`).join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
     </div>`

@@ -78,6 +78,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
+    "LARP_LANGUAGE",
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
@@ -364,6 +365,8 @@ fn build_for_adapter(
             child.env("LARP_MNK_BINDINGS", bindings);
         }
         child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
+        // Achievement notices follow the launcher's language.
+        child.env("LARP_LANGUAGE", &config.language);
     }
 
     // Balanced looks up Play's warm manifest before checking previously drawn shaders.

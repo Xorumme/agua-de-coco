@@ -7,6 +7,8 @@ use larp_overlay::{Notice, Point, Size, settings::SIZE};
 // F9 and notices share a type scale. Keep the smallest HUD body text
 // at 11 pixels when possible, including at reduced user zoom.
 const HUD_SCALE: f32 = 0.64;
+/// An achievement is there to be seen for a moment, so it is a little larger.
+const TROPHY_SCALE: f32 = 0.72;
 const MIN_TEXT_SCALE: f32 = 11.0 / 13.5;
 
 /// Both panels covered too much of the screen, so they are drawn at this share
@@ -139,6 +141,22 @@ pub(super) fn notice((width, height): (u32, u32), room: Room, view: &Notice) -> 
     None
 }
 
+/// An achievement's card: the top right corner, beside F9 if that is there.
+pub(super) fn trophy((width, height): (u32, u32), room: Room, view: &Notice) -> Option<Fit> {
+    let unit = height as f32 / 720.0;
+    let pad = (16.0 * unit).round().max(1.0) as u32;
+    let right = room.corner_left.unwrap_or(width).checked_sub(pad)?;
+    let available = right.checked_sub(pad)? as f32;
+    let scale = (TROPHY_SCALE * unit).max(MIN_TEXT_SCALE).min(available / 320.0);
+    let most = available / scale;
+    let size = view.size(most);
+    let (w, h) = ((size.width * scale).round() as u32, (size.height * scale).round() as u32);
+    if scale < 0.5 || w as f32 > available || pad + h > height {
+        return None;
+    }
+    Some(Fit { x: right - w, y: pad, scale, most })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +258,24 @@ mod tests {
             assert!((full.height * fit.scale).round() as u32 + 2 * fit.y <= output.1);
         }
         assert!(corner((320, 200), full, 100, PanelPosition::TopLeft).is_none());
+    }
+
+    #[test]
+    fn trophies_stay_in_the_top_right_and_beside_f9() {
+        let card = Notice::Trophy {
+            heading: "Conquista desbloqueada".into(), title: "Vice City, Baby!".into(),
+            detail: "Conclua o capitulo 3.".into(), badge: "Bronze · 20G".into(), tier: larp_overlay::TrophyTier::Bronze,
+        };
+        for output in [(1280, 720), (1920, 1080), (3440, 1440), (3840, 2160)] {
+            for corner_left in [None, Some(output.0 * 3 / 4)] {
+                let fit = trophy(output, Room { corner_left, ..Room::default() }, &card).unwrap();
+                let size = card.size(fit.most);
+                let right = fit.x + (size.width * fit.scale).round() as u32;
+                assert!(right < corner_left.unwrap_or(output.0) && fit.x > output.0 / 4);
+                assert!(fit.y > 0 && fit.y < output.1 / 20);
+            }
+        }
+        assert!(trophy((60, 40), Room::default(), &card).is_none());
     }
 
     #[test]

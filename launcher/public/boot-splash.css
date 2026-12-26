@@ -1,7 +1,7 @@
 /* Shown while the launcher initializes. The colours before the theme loads are Praia's. */
 html, body {
   margin: 0;
-  background: #05161a;
+  background: #0c505e;
 }
 
 .boot-splash {
@@ -10,7 +10,7 @@ html, body {
   z-index: 9999;
   display: grid;
   place-items: center;
-  background: radial-gradient(circle at 50% 42%, var(--surface-hover, #164049), var(--bg, #05161a) 62%);
+  background: radial-gradient(circle at 50% 42%, var(--surface-hover, #1d6c7a), var(--bg, #0c505e) 62%);
   opacity: 1;
 }
 
@@ -31,9 +31,9 @@ html, body {
 }
 
 .boot-splash-word {
-  font: 800 32px/1 Archivo, "Segoe UI", system-ui, sans-serif;
+  font: 400 34px/1 Limelight, Archivo, "Segoe UI", system-ui, sans-serif;
   letter-spacing: -0.01em;
-  color: var(--fg, #f2fbfc);
+  color: var(--fg, #fff8e8);
 }
 
 .boot-splash.is-leaving {

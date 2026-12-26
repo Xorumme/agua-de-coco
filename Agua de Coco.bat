@@ -7,10 +7,10 @@ rem ---- Dados e cache DESTA instalacao (nao usa a pasta do Vodka) ----
 set "LARP_DATA_DIR=%~dp0data"
 set "LARP_CACHE_DIR=%~dp0cache"
 
-rem ---- Tema Praia de Vice City ----
+rem ---- Tema Agua de Coco ----
 rem O motor le preset= e depois cada cor em hex (separador ;). As 14 chaves
 rem abaixo reproduzem a paleta inteira num Vodka sem recompilar nada.
-set "LARP_OVERLAY_THEME=preset=ocean;bg=05161a;bg-elevated=0a2229;surface=0f2f38;surface-hover=164049;border=1d4f5c;border-strong=2f7d8c;fg=f2fbfc;fg-muted=a8ccd4;fg-subtle=6f97a1;accent=1fd6c4;accent-fg=04191b;ok=4ade80;warn=ffc861;danger=ff6b6b"
+set "LARP_OVERLAY_THEME=preset=praia;bg=101d30;bg-elevated=182a42;surface=22395a;surface-hover=2c486f;border=41587a;border-strong=6d83a3;fg=fbeeda;fg-muted=c3bcb4;fg-subtle=93949d;accent=ff7d9a;accent-fg=2b0714;ok=5fd6c3;warn=f5b95a;danger=ff7a7a"
 
 set "MOTOR=%~dp0aguadecoco.exe"
 if not exist "%MOTOR%" set "MOTOR=%~dp0vodka.exe"

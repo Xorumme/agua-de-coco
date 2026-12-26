@@ -197,24 +197,42 @@ impl Theme {
         danger: Rgb::hex(0xff4f79),
     };
 
-    /// Agua de Coco's own palette: turquoise sea, wet sand and a coral sunset.
-    /// Named for the beaches of Vice City, the game's setting.
+    /// Agua de Coco's own palette: sun, sand and the deep turquoise of the sea.
     const PRAIA: Self = Self {
-        bg: Rgb::hex(0x05161a),
-        panel: Rgb::hex(0x0a2229),
-        surface: Rgb::hex(0x0f2f38),
-        hover: Rgb::hex(0x164049),
-        line: Rgb::hex(0x1d4f5c),
-        line_strong: Rgb::hex(0x2f7d8c),
-        fg: Rgb::hex(0xf2fbfc),
-        muted: Rgb::hex(0xa8ccd4),
-        subtle: Rgb::hex(0x6f97a1),
-        accent: Rgb::hex(0x1fd6c4),
-        on_accent: Rgb::hex(0x04191b),
-        ok: Rgb::hex(0x4ade80),
-        warn: Rgb::hex(0xffc861),
+        bg: Rgb::hex(0x0c505e),
+        panel: Rgb::hex(0x115c6a),
+        surface: Rgb::hex(0x186775),
+        hover: Rgb::hex(0x1d6c7a),
+        line: Rgb::hex(0x3b8a96),
+        line_strong: Rgb::hex(0x4d929c),
+        fg: Rgb::hex(0xfff8e8),
+        muted: Rgb::hex(0xe0f0e6),
+        subtle: Rgb::hex(0xb4d8d2),
+        accent: Rgb::hex(0xff9aae),
+        on_accent: Rgb::hex(0x2b0714),
+        ok: Rgb::hex(0x97efc0),
+        warn: Rgb::hex(0xffe08e),
         on_warn: Rgb::hex(0x1a1200),
-        danger: Rgb::hex(0xff6b6b),
+        danger: Rgb::hex(0xffcdc9),
+    };
+
+    /// The same street by day, for those who prefer a light panel.
+    const POSTAL: Self = Self {
+        bg: Rgb::hex(0xfdf1de),
+        panel: Rgb::hex(0xfffaf0),
+        surface: Rgb::hex(0xfbe3cf),
+        hover: Rgb::hex(0xf8d2bd),
+        line: Rgb::hex(0xd9b9a2),
+        line_strong: Rgb::hex(0x1d3557),
+        fg: Rgb::hex(0x152a48),
+        muted: Rgb::hex(0x46597a),
+        subtle: Rgb::hex(0x6a7a95),
+        accent: Rgb::hex(0xff6f91),
+        on_accent: Rgb::hex(0x2b0714),
+        ok: Rgb::hex(0x128577),
+        warn: Rgb::hex(0x7d4e00),
+        on_warn: Rgb::hex(0xffffff),
+        danger: Rgb::hex(0xb02a3c),
     };
 
     const ZINC: Self = Self {
@@ -277,6 +295,11 @@ impl Theme {
         Self::parse_from(spec, Self::EMBER)
     }
 
+    /// The drawn edge around a whole panel, as the launcher's cards have it.
+    pub fn frame(&self) -> Rgb {
+        if self.bg == Self::PRAIA.bg { Rgb::hex(0xf0d59b) } else { self.line_strong }
+    }
+
     /// Mouse prompts have a fixed white shell and black outline. Start with
     /// pink when no palette was supplied, then apply the same preset resets
     /// and overrides as the panels. Monochrome defaults are near black or
@@ -308,6 +331,7 @@ impl Theme {
                     "ocean" => Self::OCEAN,
                     "leonida" => Self::LEONIDA,
                     "praia" => Self::PRAIA,
+                    "postal" => Self::POSTAL,
                     "zinc" => Self::ZINC,
                     "chalk" => Self::CHALK,
                     "ink" => Self::INK,
@@ -343,8 +367,9 @@ impl Theme {
 mod tests {
     use super::*;
 
-    const PRESETS: [&str; 10] = [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "praia", "zinc", "chalk", "ink",
+    const PRESETS: [&str; 11] = [
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "praia", "postal", "zinc", "chalk",
+        "ink",
     ];
 
     #[test]
@@ -410,7 +435,7 @@ mod tests {
             ("vice", 0xff4d8d),
             ("ocean", 0x18e0d0),
             ("leonida", 0xff9442),
-            ("praia", 0x1fd6c4),
+            ("praia", 0xff9aae),
             ("preset = INK ; Accent = #12aBcD ; fg=#abc123", 0x12abcd),
             ("accent=123456", 0x123456),
             ("vice;accent=#00aacc;ember", 0xf97316),

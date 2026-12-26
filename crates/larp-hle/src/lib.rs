@@ -27,6 +27,7 @@ pub mod settings;
 // default endpoint refuses it, which otherwise leaves the game silent.
 pub mod spatial_fallback;
 pub mod vehicle;
+pub mod water_order;
 
 #[cfg(test)]
 #[path = "../../../scripts/tests/title_image.rs"]

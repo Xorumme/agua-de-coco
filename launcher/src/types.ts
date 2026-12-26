@@ -1,6 +1,5 @@
 export type Values = Record<string, string>
 export type Language =
-  | 'auto'
   | 'en'
   | 'pt-BR'
 export type Tab = 'Play' | 'Settings' | 'Benchmark' | 'Saves' | 'Mods' | 'System' | 'Logs'
@@ -10,7 +9,7 @@ export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders' | 'launcher' | 'problems'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'vice' | 'ocean' | 'leonida' | 'praia' | 'zinc' | 'chalk'
+export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'vice' | 'ocean' | 'leonida' | 'praia' | 'postal' | 'zinc' | 'chalk'
 export type PresetId = BackendPresetId | 'ink'
 
 export interface Paths {

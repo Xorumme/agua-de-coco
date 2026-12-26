@@ -16,7 +16,7 @@ pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32
         info(&mut canvas, theme, view);
     }
     footer(&mut canvas, theme, view);
-    canvas.outline(PANEL, 10.0, 1.0, theme.line);
+    canvas.outline(PANEL, 10.0, 2.0, theme.frame());
     canvas.finish(10.0)
 }
 
@@ -237,7 +237,7 @@ fn info(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     let x = layout.rect.x + INSET;
     let mut y = layout.title_y + TITLE_HEIGHT / 2.0;
     for title in &layout.title {
-        text(c, x, y, title, TITLE, t.fg);
+        text(c, x, y, title, CARD_TITLE, t.fg);
         y += TITLE_HEIGHT;
     }
     y = layout.notice_y + NOTE_HEIGHT / 2.0;

@@ -29,7 +29,7 @@ export function changedSettings(sections: Section[]): Set<string> {
       } else if (key === 'theme') {
         if (detectActivePreset(state.config.theme) !== 'ember' || hasCustomTokenOverrides(state.config.theme)) changed.add(key)
       } else if (key === 'language') {
-        if (state.config.language !== 'auto') changed.add(key)
+        if (state.config.language !== 'pt-BR') changed.add(key)
       } else if (key === 'uiScale') {
         if (readUiScale() !== 'auto') changed.add(key)
       } else if (key === 'rememberWindowState') {
@@ -143,7 +143,7 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
 
 export async function resetSetting(key: string, hooks: ResetHooks): Promise<void> {
   if (key.startsWith('runner-')) return resetOverrides([key])
-  if (key === 'language') return hooks.changeLanguage('auto')
+  if (key === 'language') return hooks.changeLanguage('pt-BR')
   if (key === 'bindings' || key === 'shaderReplace') {
     await hooks.changePath(key, '')
     return

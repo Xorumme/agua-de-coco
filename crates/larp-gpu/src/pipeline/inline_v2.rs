@@ -314,6 +314,21 @@ pub(super) fn legacy_pass() -> blake3::Hash {
         )
         .replace("pub(crate) mod inline_v2;\n\n", "")
         .replace("pub(crate) mod headroom;\n", "")
+        // Unbounded root constant buffers (`super::rootbounds`).
+        .replace("pub(crate) mod rootbounds;\n", "")
+        .replace(
+            "                if !unpromoted { done = rootbounds::bounded(self, \"translation\", done, || translate(&self.container, false, true, spill_cell)); }\n",
+            "",
+        )
+        .replace(
+            "            let done = rootbounds::bounded(self, \"unreplaced fallback\", done, || translate(&self.container, false, true, spill_cell));\n",
+            "",
+        )
+        .replace(
+            "                let done = rootbounds::bounded(self, \"quad mask variant\", done, || translate(&self.container, true, true, None));\n",
+            "",
+        )
+        .replace("rootbounds::prepared(container, hash, host)", "host")
         .replace(
             "\n/// Whether startup or loading holds the title for pipeline compiles.\npub(crate) fn bulk_building() -> bool {\n    make::bulk_building()\n}\n",
             "",

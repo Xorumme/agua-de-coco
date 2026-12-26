@@ -114,7 +114,7 @@ pub(super) fn capital(text: &str) -> String {
 pub(super) fn groups(tab: Tab) -> &'static [Group] {
     match tab {
         Tab::Graphics => &[IMAGE, SMOOTHNESS, DETAIL, EFFECTS, EXPERIMENTAL],
-        Tab::Display => &[SCREEN, BRIGHTNESS, CAMERA, OVERLAYS],
+        Tab::Display => &[SCREEN, BRIGHTNESS, CAMERA, OVERLAYS, ACHIEVEMENTS],
         Tab::Controls => CONTROLS,
         Tab::KeyBindings => BINDINGS,
         Tab::Controller => BUTTONS,
@@ -565,6 +565,14 @@ options! {
             "Automatico avisa quando VRAM, memoria ou shaders derrubam o FPS. Sempre mostra no topo da tela o que \
              esta segurando o FPS."),
     }
+    ACHIEVEMENTS("Conquistas") {
+        "achievements" => row("Conquistas",
+            "Guarda suas conquistas no PC e avisa com som quando uma e desbloqueada. Silenciosas so guarda, sem \
+             aviso nem som."),
+        "achievement_volume" => row("Volume do som",
+            "Mude para ouvir o som. Para usar outro, coloque um arquivo achievement-sound.wav na pasta data.")
+            .slider().when(|v| v("achievements") > 1.0),
+    }
     CONTROLLER("Controle") {
         "left_stick_sensitivity" => row("Sensibilidade do analogico esq.",
             "Abaixo de 100% tambem reduz a velocidade e a direcao com o analogico todo empurrado.").slider(),
@@ -792,6 +800,9 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "rcas") => "RCAS",
         (_, "cas") => "CAS",
         (_, "nis") => "NIS",
+        ("achievements", "off") => "Desligadas",
+        ("achievements", "silent") => "Silenciosas",
+        ("achievements", "on") => "Ligadas",
         (_, "off") => "Desligado",
         (_, "on") => "Ligado",
         (_, "boost") => "Reforco",

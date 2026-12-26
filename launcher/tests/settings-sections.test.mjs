@@ -262,7 +262,7 @@ test('both curve controls select Linear for missing and explicit linear values',
 
 test('percentage sliders round-trip runtime choices and respect custom defaults', () => {
   assert.deepEqual([...percentageKeys].sort(), [
-    'color_filter', 'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
+    'achievement_volume', 'color_filter', 'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
   ])
   for (const key of percentageKeys) {
     const name = title.split('key: "' + key + '"')[1].match(/choices: (\w+)/)[1]
@@ -311,7 +311,6 @@ test('both DLSS 5 spellings find every neural rendering control in every languag
   assert.deepEqual(settingsSections(definitions).find(s => s.id === 'graphics').keys.slice(-10), keys)
   try {
     for (const [language] of LAUNCHER_LANGUAGES) {
-      if (language === 'auto') continue
       await setLanguage(language, null)
       assert.doesNotMatch(t('Neural Rendering'), /DLSS 5/, language)
       for (const query of ['DLSS5', 'dlss5', 'DLSS 5']) {
@@ -462,7 +461,7 @@ function resetFixture() {
     tab: 'Settings', settingsTab: 'graphics', search: '', changedOnly: false, t, settingsSections,
     segmentedTitleControls: controls.segmentedTitleControls,
     definitions: new Map(definitions.map(d => [d.key, { ...d, launchOnly: d.key === 'resolution' }])),
-    config: { launch: { console: 'series-x', resolution: 'default' }, language: 'auto', paths: { gameDir: 'game', bindings: 'custom.ini' } },
+    config: { launch: { console: 'series-x', resolution: 'default' }, language: 'pt-BR', paths: { gameDir: 'game', bindings: 'custom.ini' } },
     boot: { defaultLaunch: { console: 'series-s', resolution: 'default' } },
     values: { frame_rate: '30', draw_scale: '85%', bvh_quality: 'high' }, pendingSettingWrites: { frame_rate: '60' },
     bindingDefaults, bindingChanged, bindingsState: { ...bindingDefaults, invertY: true, keys: defaultKeys },
@@ -482,7 +481,7 @@ test('Changed combines live edits, optional paths, bindings and raw settings wit
   state.pendingSettingWrites.frame_rate = 'default'
   state.config.paths.bindings = ''
   state.bindingsState.invertY = false
-  state.config.language = 'de'
+  state.config.language = 'en'
   state.readUiScale = () => '1.3'
   state.hasCustomTokenOverrides = () => true
   assert.deepEqual(changed(), ['bvh_quality', 'console', 'draw_scale', 'language', 'theme', 'uiScale'])

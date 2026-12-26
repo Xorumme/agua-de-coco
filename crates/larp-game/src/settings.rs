@@ -152,6 +152,11 @@ pub enum Target {
     /// default), 2 always.
     PerfAlerts,
     PerfOverlay,
+    /// Offline achievements (`larp_hle` `achievements`): 0 off, 1 recorded
+    /// without notices, 2 with a card and a chime (default).
+    Achievements,
+    /// How loud that chime is.
+    AchievementVolume,
     /// How strong one of the pad's sticks is (`larp_hle` `gameinput::sticks`).
     StickSensitivity(Stick),
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
@@ -246,6 +251,8 @@ impl Target {
             Target::RainFix => Some("launcher"),
             Target::PanelKey(default) => Some(default),
             Target::PerfAlerts => Some("auto"),
+            Target::Achievements => Some("on"),
+            Target::AchievementVolume => Some("60%"),
             Target::PerfOverlay => Some("off"),
             Target::ColorFilter => Some("0%"),
             Target::StickCurve(_) => Some("linear"),
@@ -305,6 +312,8 @@ impl Target {
             | Target::RainFix
             | Target::PanelKey(_)
             | Target::PerfAlerts
+            | Target::Achievements
+            | Target::AchievementVolume
             | Target::PerfOverlay
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
@@ -717,10 +726,11 @@ impl Setting {
     }
 
     /// Whether a settings profile carries it. The controller's options are
-    /// this PC's own, and older launchers refuse a profile with a key they do
-    /// not know.
+    /// this PC's own and so are the achievements, and older launchers refuse a
+    /// profile with a key they do not know.
     pub const fn in_profiles(&self) -> bool {
         !matches!(self.page, Page::Controller)
+            && !matches!(self.target, Target::Achievements | Target::AchievementVolume)
     }
 
     /// Whether the option is given at the launch alone, by its environment
@@ -852,6 +862,11 @@ const PANEL_SCALES: &[Choice] = &[
     c("125%", 1.25),
     c("150%", 1.50),
     c("200%", 2.0),
+];
+
+const ACHIEVEMENT_VOLUMES: &[Choice] = &[
+    c("0%", 0.0), c("10%", 0.1), c("20%", 0.2), c("30%", 0.3), c("40%", 0.4), c("50%", 0.5), c("60%", 0.6),
+    c("70%", 0.7), c("80%", 0.8), c("90%", 0.9), c("100%", 1.0),
 ];
 
 /// `perf_alerts`, in the order the launcher and F10 offer them.
@@ -1689,6 +1704,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: PERF_ALERTS,
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "achievements",
+        page: Page::Picture,
+        label: "Conquistas",
+        about: "Guarda suas conquistas no PC e avisa com som quando uma e desbloqueada. Silenciosas so guarda.",
+        target: Target::Achievements,
+        choices: &[c("off", 0.0), c("silent", 1.0), c("on", 2.0)],
+        when: When::Now,
+        env: Some("LARP_ACHIEVEMENTS"),
+    },
+    Setting {
+        key: "achievement_volume",
+        page: Page::Picture,
+        label: "Volume do som de conquista",
+        about: "Volume do som que toca ao desbloquear uma conquista. 0% deixa so o aviso na tela.",
+        target: Target::AchievementVolume,
+        choices: ACHIEVEMENT_VOLUMES,
+        when: When::Now,
+        env: Some("LARP_ACHIEVEMENT_VOLUME"),
     },
 
 
@@ -3205,6 +3240,17 @@ mod tests {
         let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
         assert_eq!(at("panel_key"), at("panel_scale") + 1);
         assert_eq!(at("perf_alerts"), at("panel_key") + 1);
+    }
+
+    #[test]
+    fn achievements_are_on_by_default_and_change_live() {
+        for (key, default) in [("achievements", "on"), ("achievement_volume", "60%")] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!(def.target.layer_default(), Some(default));
+            assert!(def.choices.iter().any(|c| c.text == default));
+            assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only() && def.when == When::Now);
+            assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{}", def.about);
+        }
     }
 
     #[test]

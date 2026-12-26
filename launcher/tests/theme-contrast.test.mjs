@@ -27,14 +27,14 @@ function readable(label, foreground, background) {
 
 test('both pickers offer every named preset that needs no saved overrides', () => {
   assert.deepEqual(PALETTE_PRESETS.map(({ id, name }) => [id, name]), [
-    ['praia', 'Agua de Coco'], ['ember', 'Ember'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
+    ['praia', 'Agua de Coco'], ['postal', 'Postcard'], ['ember', 'Ember'], ['obsidian', 'Obsidian'], ['paper', 'Paper'],
     ['vice', 'Vice'], ['ocean', 'Ocean'], ['leonida', 'Leonida'],
   ])
   for (const { id, tokens, scheme } of PALETTE_PRESETS) {
     const theme = buildThemeForPreset(id)
     assert.deepEqual(theme, { preset: id, colors: {} })
     assert.equal(detectActivePreset(theme), id)
-    assert.equal(scheme, id === 'paper' ? 'light' : 'dark')
+    assert.equal(scheme, id === 'paper' || id === 'postal' ? 'light' : 'dark')
     assert.deepEqual(Object.keys(tokens).sort(), THEME_TOKENS.map(({ key }) => key).sort())
     assert.deepEqual(resolveEffectiveTokens(theme), tokens)
   }

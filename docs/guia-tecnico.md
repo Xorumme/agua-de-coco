@@ -2,7 +2,7 @@
 
 Como instalar, ajustar, medir e compilar o Agua de Coco.
 
-Este guia acompanha a **0.1-rc.5**.
+Este guia acompanha a **0.1.0**.
 
 **Nesta página:** [Requisitos](#requisitos) · [Instalar e abrir](#instalar-e-abrir) · [Pastas](#o-que-há-em-cada-pasta) · [Ajustes](#ajustes) · [Medir](#medir-o-desempenho) · [Problemas](#se-algo-der-errado) · [Compilar](#compilar)
 
@@ -93,6 +93,17 @@ Com DLSS 5 ligado:
 | `off` | HUD sem rastro, um quadro atrás da imagem. É o padrão |
 | `on` | HUD nítido, com rastro ao mover a câmera |
 
+### Conquistas
+
+Ficam guardadas em `achievements.json`, junto das configurações, e funcionam sem internet.
+
+| Opção | Valores | Resultado |
+|---|---|---|
+| `achievements` | `on`, `silent`, `off` | Aviso com som, só guardar ou desligar |
+| `achievement_volume` | `0%` a `100%` | Volume do aviso |
+
+Para usar outro som, coloque um arquivo WAV chamado `achievement-sound.wav` na pasta `data`. Para ver também o progresso em 25%, 50% e 75%, defina `LARP_ACHIEVEMENT_PROGRESS=1`.
+
 ### Variáveis de ambiente
 
 São opcionais. Servem para testar algo sem mudar as suas configurações, e valem mais que o `settings.ini`.
@@ -142,7 +153,9 @@ $env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
 cargo build --release --locked -p larp
 ```
 
-O resultado é `target\release\aguadecoco.exe`. A primeira linha gera o motor para AVX2, igual ao do pacote.
+O resultado é `target\release\aguadecoco.exe`. A primeira linha gera o motor para AVX2, como o do pacote.
+
+O motor do pacote passa por mais uma etapa, a compilação guiada por perfil (PGO). Primeiro sai um motor de medição, com `-Cprofile-generate=<pasta>` e `--cfg=pgo_gen` nas opções do Rust. Ele joga uma volta do benchmark, e o `llvm-profdata merge` junta o resultado. A compilação final recebe `-Cprofile-use=<arquivo>`. Sem essa etapa o jogo funciona igual, só um pouco mais devagar.
 
 Alguns nomes internos ainda vêm do larp e do Vodka. Foram mantidos porque outras partes do programa dependem deles.
 

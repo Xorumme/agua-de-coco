@@ -633,6 +633,25 @@ fn tile_list(hash: &str, threads: Option<[u32; 3]>) -> Option<TileList> {
     })
 }
 
+/// The sums of the exposure's histogram. They read what the clearing and the
+/// counting dispatches right before them wrote; with nothing between them on
+/// the host the sums race the clear, and the automatic exposure jumps
+/// (interiors gone golden, nights gone blue). From larp-more-better v0.6.1
+/// through Tequila (GPL-3.0-or-later).
+const EXPOSURE_SUMS: &str = "214cae4f6e1ef745";
+
+/// `LARP_EXPOSURE_UAV_BARRIER`: on unless `0`, `off`, `false` or `no`.
+fn exposure_barrier() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::perf_flags::default_on_flag(std::env::var("LARP_EXPOSURE_UAV_BARRIER").ok().as_deref()))
+}
+
+/// Whether compute program `hash` waits for the writes of the dispatches
+/// before it.
+fn sums_exposure(on: bool, hash: &str) -> bool {
+    on && hash == EXPOSURE_SUMS
+}
+
 /// Only immutable stage properties belong here. The group-base, dispatch
 /// shape, bound views, water grid and runtime switches still gate each use.
 pub(crate) struct PipelineFlags {
@@ -640,6 +659,8 @@ pub(crate) struct PipelineFlags {
     pub(crate) guarded: bool,
     pub(crate) water_resolve: bool,
     pub(crate) hair_resolve: bool,
+    /// It waits for the dispatches before it ([`sums_exposure`]).
+    pub(crate) exposure_sums: bool,
     window_mask: bool,
     pub(crate) writes_buffers: bool,
     pub(crate) rr_view: bool,
@@ -661,6 +682,7 @@ impl PipelineFlags {
             guarded: guarded(hash),
             water_resolve: hash.eq_ignore_ascii_case("9a33a94e28209a2f"),
             hair_resolve: crate::hairtables::resolves(hash),
+            exposure_sums: sums_exposure(exposure_barrier(), hash),
             // PS_DistantWindowEmissivesDeferred reads arguments and instances
             // written by window culling (#3340, #4360 by @BUZZARDGTA and @Obuk0).
             window_mask: stages.iter().any(|s| s.shader.stage == "pixel" && s.shader.hash == "a09dcf112c9345a7"),
@@ -1359,6 +1381,15 @@ mod guarded_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exposure_sums_wait_and_only_with_the_switch() {
+        assert!(super::sums_exposure(true, "214cae4f6e1ef745"));
+        assert!(!super::sums_exposure(false, "214cae4f6e1ef745"));
+        for other in ["", "214cae4f6e1ef74", "214CAE4F6E1EF745", "2f03a2df10503cef"] {
+            assert!(!super::sums_exposure(true, other), "{other}");
+        }
+    }
 
     #[test]
     fn adaptive_parts_round_up_and_preserve_the_full_clamp_limit() {

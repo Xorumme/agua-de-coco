@@ -4,7 +4,7 @@
 
 use larp_overlay::perf::{Cpu, FrameGeneration, FrameWarp, Full, Lows, Pipelines};
 use larp_overlay::settings::{Control, Info, Row, Setting, Status, Tag};
-use larp_overlay::{KeyHint, Limiter, Notice, PerfView, Picture, Pool, SettingsView, Theme, Vram};
+use larp_overlay::{KeyHint, Limiter, Notice, PerfView, Picture, Pool, SettingsView, Theme, TrophyTier, Vram};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -34,6 +34,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         keys: vec![hint(&["F10"], "Settings"), hint(&["F11"], "Dismiss")],
     };
     save("warning", warning.draw(&theme, scale, 1280.0))?;
+    for (name, tier, title, detail, badge) in [
+        ("bronze", TrophyTier::Bronze, "Vice City, Baby!", "Conclua o capitulo 3.", "Bronze · 20G"),
+        ("prata", TrophyTier::Silver, "Cunning Stunts", "Conclua 250 manobras.", "Prata · 40G"),
+        ("ouro", TrophyTier::Gold, "You Gotta Know When to Get Off", "Conclua a missao final.", "Ouro · 50G"),
+        ("platina", TrophyTier::Platinum, "Vice Got a Price!", "Desbloqueie todas as outras conquistas.", "Platina"),
+    ] {
+        let card = Notice::Trophy {
+            heading: "Conquista desbloqueada".into(), title: title.into(), detail: detail.into(), badge: badge.into(), tier,
+        };
+        save(&format!("trophy-{name}"), card.draw_with_opacity(&theme, scale, 1280.0, 100))?;
+    }
     save("warning-narrow", warning.draw(&theme, scale, 400.0))?;
     save("limiter", Notice::Limiter(limiter()).draw(&theme, scale, 1280.0))?;
     let progress = Notice::Progress {

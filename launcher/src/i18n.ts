@@ -1,12 +1,11 @@
 import type { Language } from './types'
 
 export const LAUNCHER_LANGUAGES: readonly [Language, string][] = [
-  ['auto', 'Follow system language'],
   ['en', 'English'],
   ['pt-BR', 'Português (Brasil)'],
 ]
 
-type Locale = Exclude<Language, 'auto'>
+type Locale = Language
 type Messages = Readonly<Record<string, string>>
 
 // Load only the language the player needs.
@@ -33,18 +32,19 @@ export function systemLocale(tags: readonly string[]): Locale {
   return 'en'
 }
 
-/** Keep the saved preference separate from the language currently displayed. */
+/** Shows the saved language, or the system's when the saved one is not offered. */
 export async function setLanguage(value: string, system: string | null): Promise<Language | null> {
   const serial = ++request
-  const preference = Object.hasOwn(catalogs, value) ? value as Locale : 'auto'
-  const next = preference === 'auto' ? systemLocale(system ? [system] : navigator.languages) : preference
+  const next = Object.hasOwn(catalogs, value)
+    ? value as Locale
+    : systemLocale(system ? [system] : navigator.languages)
   const table = await catalogs[next]()
   if (serial !== request) return null
   messages = table
   language = next
   document.documentElement.lang = next
   document.documentElement.dir = 'ltr'
-  return preference
+  return next
 }
 
 export function getLanguage(): Locale {

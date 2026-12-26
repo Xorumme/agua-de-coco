@@ -256,6 +256,15 @@ fn default_language() -> String {
     "pt-BR".into()
 }
 
+/// The language for a saved choice that is no longer offered (`auto` and the
+/// catalogs that were removed): the system's, Portuguese or English.
+fn retired_language(system: Option<&str>) -> String {
+    match system {
+        Some(tag) if !tag.to_ascii_lowercase().starts_with("pt") => "en".into(),
+        _ => default_language(),
+    }
+}
+
 // Shared with the importer's validation hints.
 pub(crate) const CONSOLES: &[&str] = &["series-x", "series-s"];
 pub(crate) const DLSS_PRESETS: &[&str] = &["default", "M", "L", "K", "J"];
@@ -269,7 +278,7 @@ pub(crate) const MAX_BUDGET_MB: u64 = u64::MAX >> 20;
 pub(crate) const MAX_CACHE_GB: u64 = u64::MAX >> 30;
 
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
-    "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ja", "ko", "vi",
+    "en", "pt-BR",
 ];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
@@ -606,7 +615,7 @@ impl Config {
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = crate::platform::migrate_core(&mut config.paths, beside.as_deref());
                 if !SUPPORTED_LANGUAGES.contains(&config.language.as_str()) {
-                    let fallback = default_language();
+                    let fallback = retired_language(system_language().as_deref());
                     eprintln!(
                         "Repaired invalid launcher config: language {:?} -> {:?}",
                         config.language, fallback
@@ -746,7 +755,8 @@ fn resolution_supported(value: &str) -> bool {
 fn theme_preset_supported(value: &str) -> bool {
     matches!(
         value,
-        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "praia" | "zinc" | "chalk"
+        "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "praia" | "postal" | "zinc"
+        | "chalk"
     )
 }
 
@@ -1215,12 +1225,8 @@ mod tests {
         let path = dir.path().join("launcher-config.json");
         for (json, expected) in [
             ("{}", "pt-BR"),
-            (r#"{"language":"auto"}"#, "auto"),
             (r#"{"language":"en"}"#, "en"),
-            (r#"{"language":"ar"}"#, "ar"),
-            (r#"{"language":"ja"}"#, "ja"),
-            (r#"{"language":"vi"}"#, "vi"),
-            (r#"{"language":"unknown"}"#, "pt-BR"),
+            (r#"{"language":"pt-BR"}"#, "pt-BR"),
         ] {
             fs::write(&path, json).unwrap();
             let config = Config::load(dir.path()).unwrap();
@@ -1228,6 +1234,17 @@ mod tests {
             assert_eq!(config.launch.game_language, "auto");
             config.validate().unwrap();
         }
+        // Choices from earlier versions follow the system, never an unknown catalog.
+        for retired in ["auto", "de", "unknown"] {
+            fs::write(&path, format!(r#"{{"language":"{retired}"}}"#)).unwrap();
+            let config = Config::load(dir.path()).unwrap();
+            assert_eq!(config.language, retired_language(system_language().as_deref()));
+            config.validate().unwrap();
+        }
+        assert_eq!(retired_language(Some("pt-PT")), "pt-BR");
+        assert_eq!(retired_language(Some("en-US")), "en");
+        assert_eq!(retired_language(Some("de-DE")), "en");
+        assert_eq!(retired_language(None), "pt-BR");
     }
 
     #[test]
@@ -1263,14 +1280,14 @@ mod tests {
         let data = dir.path().join("custom data");
         let json = serde_json::json!({
             "paths": { "dataDir": data },
-            "language": "de",
+            "language": "en",
             "launch": { "console": "series-x" }
         });
         for prefix in ["\u{feff}", "\u{feff}\u{feff}"] {
             fs::write(dir.path().join("launcher-config.json"), format!("{prefix}{json}")).unwrap();
             let loaded = Config::load(dir.path()).unwrap();
             assert_eq!(loaded.paths.data_dir, data);
-            assert_eq!(loaded.language, "de");
+            assert_eq!(loaded.language, "en");
             assert_eq!(loaded.launch.console, "series-x");
         }
     }
@@ -1317,7 +1334,7 @@ mod tests {
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
         loaded.validate().unwrap();
-        assert_eq!(loaded.language, "pt-BR");
+        assert_eq!(loaded.language, retired_language(system_language().as_deref()));
         assert_eq!(loaded.launch.console, "series-x");
         assert_eq!(loaded.launch.resolution, DEFAULT);
         assert_eq!(loaded.launch.prepare_mode, "full");
@@ -1440,7 +1457,7 @@ mod tests {
 
         // The repaired file is parseable now: later saves add no backups
         // and never touch the preserved copy.
-        config.language = "de".into();
+        config.language = "en".into();
         config.save(dir.path()).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), corrupt);
         assert!(!dir.path().join("launcher-config.json.bak.1").exists());
@@ -1505,7 +1522,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("launcher-config.json");
         fs::write(&path, b"{").unwrap();
-        let edited = br#"{"language":"de"}"#;
+        let edited = br#"{"language":"en"}"#;
         let error = write_config(&path, b"{}", |path, bytes| {
             backup_unreadable(path, bytes)?;
             fs::write(path, edited)?;

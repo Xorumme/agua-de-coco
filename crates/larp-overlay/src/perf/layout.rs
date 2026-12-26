@@ -121,7 +121,7 @@ impl<'a> Layout<'a> {
             self.meter("CPU", percent(own), Some(own / 100.0), own >= 90.0);
             self.meter("PC inteiro", percent(pc), Some(pc / 100.0), pc >= 90.0);
             if let Some(thread) = busiest_thread {
-                self.meter("Thread mais ocupada", percent(thread), Some(thread / 100.0), thread >= 90.0);
+                self.meter("Maior thread", percent(thread), Some(thread / 100.0), thread >= 90.0);
             }
         }
         let ram = (full.ram_total > 0).then(|| full.ram as f32 / full.ram_total as f32);

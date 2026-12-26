@@ -1797,6 +1797,7 @@ impl Shader {
                 crate::descriptor::host::probe_view_limit();
                 let unpromoted = crate::shader_cache::replacement_abi(&self.container, &self.hash, Some(self.stage));
                 let mut done = translate(&self.container, false, unpromoted, spill_cell);
+                if !unpromoted { done = rootbounds::bounded(self, "translation", done, || translate(&self.container, false, true, spill_cell)); }
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
@@ -1925,6 +1926,7 @@ impl Shader {
             let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
             let zone = larp_tracy::zone!("shader translation (unreplaced fallback)", "{} {}", self.stage, self.hash);
             let done = translate(&self.container, false, false, spill_cell);
+            let done = rootbounds::bounded(self, "unreplaced fallback", done, || translate(&self.container, false, true, spill_cell));
             drop(zone);
             match done {
                 Ok(mut t) => { t.store_dxil(); Some(t) },
@@ -2025,6 +2027,7 @@ impl Shader {
                 }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
                 let done = translate(&self.container, true, false, None);
+                let done = rootbounds::bounded(self, "quad mask variant", done, || translate(&self.container, true, true, None));
                 drop(zone);
                 match done {
                     Ok(mut t) => { t.store_dxil();
@@ -2229,7 +2232,7 @@ pub fn shader_for_preparation(
     translated: Result<larp_shader::emit::HostShader, String>,
 ) -> Result<larp_shader::emit::HostShader, String> {
     let (mut host, without) = match translated {
-        Ok(host) => (host, false),
+        Ok(host) => (rootbounds::prepared(container, hash, host), false),
         Err(e) => (untranslated(container, hash, None, None).ok_or(e)?.host, true),
     };
     if let Some(session) = evidence::session() && !without {
@@ -2835,6 +2838,7 @@ mod created;
 pub(crate) mod host;
 pub(crate) mod samplers;
 pub(crate) mod headroom;
+pub(crate) mod rootbounds;
 mod make;
 mod manifest;
 

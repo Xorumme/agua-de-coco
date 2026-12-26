@@ -18,11 +18,12 @@ pub(super) enum Place {
     Corner,
     Top,
     Alert,
+    Trophy,
 }
 
 // Notices avoid the panels recorded before them. F10 has the advisor's
 // information already and must stay above the non-interactive F9 panel.
-pub(super) const PLACES: [Place; 4] = [Place::Corner, Place::Top, Place::Alert, Place::Middle];
+pub(super) const PLACES: [Place; 5] = [Place::Corner, Place::Top, Place::Alert, Place::Trophy, Place::Middle];
 
 enum Scene {
     Settings(SettingsView),
@@ -50,7 +51,7 @@ struct Drawn {
     panel: Option<Arc<Prepared>>,
 }
 
-static SLOTS: [Mutex<Option<Slot>>; 4] = [const { Mutex::new(None) }; 4];
+static SLOTS: [Mutex<Option<Slot>>; 5] = [const { Mutex::new(None) }; 5];
 static SHOWN: AtomicU32 = AtomicU32::new(0);
 
 impl Place {
@@ -95,7 +96,7 @@ impl Place {
     pub(super) fn panel(self, host: &Host, output: Output, room: Room) -> Option<(Arc<Prepared>, Arc<Job>)> {
         let mut guard = self.slot();
         let slot = guard.as_mut()?;
-        let room = if matches!(self, Self::Top | Self::Alert) { room } else { Room::default() };
+        let room = if matches!(self, Self::Top | Self::Alert | Self::Trophy) { room } else { Room::default() };
         if let Some(job) = slot.request(output, room) {
             if matches!(self, Self::Middle | Self::Corner) && let Some(worker) = worker() {
                 // A full channel already guarantees a scan of both slots.
@@ -177,6 +178,7 @@ impl Job {
         let fit = match &*self.scene {
             Scene::Settings(_) => fit::settings(size, self.output.percent),
             Scene::Perf(view) => fit::corner(size, view.size(), self.output.percent, self.output.position),
+            Scene::Notice(view @ Notice::Trophy { .. }) => fit::trophy(size, self.room, view),
             Scene::Notice(view) => fit::notice(size, self.room, view),
         };
         let Some(fit) = fit else { return Ok(None) };
@@ -313,6 +315,20 @@ pub(crate) fn show_notice(notice: Notice) {
 
 pub(crate) fn hide_alert() {
     Place::Alert.hide();
+}
+
+/// Shows an achievement's card. False while F10 covers the screen: ask again
+/// later, so the player does not miss it.
+pub fn try_show_trophy(notice: Notice) -> bool {
+    if menu_shown() {
+        return false;
+    }
+    Place::Trophy.show(Scene::Notice(notice));
+    true
+}
+
+pub fn hide_trophy() {
+    Place::Trophy.hide();
 }
 
 /// The progress card is at the top of the picture.

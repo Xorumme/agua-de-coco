@@ -22935,6 +22935,7 @@ impl Meter {
                  card_copies={card_copies:.1}/frame card_barriers={card_barriers:.1}/frame",
                 making = crate::pipeline::making(),
             );
+            crate::pgo::report(draws, dropped, crate::pipeline::making());
             crate::cardzones::report();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();

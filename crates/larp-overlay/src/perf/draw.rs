@@ -51,7 +51,7 @@ impl Layout<'_> {
                 Block::Divider => canvas.fill(r, t.line),
             }
         }
-        canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 1.0, t.line);
+        canvas.outline(Rect::new(0.0, 0.0, self.size.width, self.size.height), 10.0, 2.0, t.frame());
         canvas.finish(10.0)
     }
 }

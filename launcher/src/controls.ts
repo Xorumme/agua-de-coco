@@ -565,6 +565,8 @@ export const graphicsTabFields: string[] = [
   'menu_key',
   'first_person_key',
   'perf_alerts',
+  'achievements',
+  'achievement_volume',
   'hidePipelineBanner',
 ]
 
@@ -767,6 +769,8 @@ export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
   perf_overlay: 'Show the performance overlay when the game starts.',
+  achievements: 'Keeps your achievements on this PC and shows a card with a chime when you unlock one. Silent only keeps them.',
+  achievement_volume: 'For your own sound, put a WAV file named achievement-sound.wav in the data folder.',
   perf_alerts: 'Auto warns when memory or shader compilation slows the game. Always shows what limits FPS. F11 dismisses a warning.',
   first_person: 'First-person camera on foot and in vehicles. Press F7 to toggle.',
   first_person_fov: 'Wider or narrower camera view in first person.',
@@ -892,6 +896,11 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'off', label: 'Off', matches: ['default', 'off'] },
     { value: 'simple', label: 'Simple' },
     { value: 'full', label: 'Full' },
+  ],
+  achievements: [
+    { value: 'on', label: 'On', matches: ['default', 'on'] },
+    { value: 'silent', label: 'Silent' },
+    { value: 'off', label: 'Off' },
   ],
   perf_alerts: [
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
@@ -1215,6 +1224,7 @@ export function renderDimensions(profile: string, resolution: string, mode: stri
 // Use the backend's discrete choices. Population steps are intentionally uneven.
 export const percentageKeys = new Set([
   'draw_scale', 'crowd_density', 'traffic_density', 'panel_scale', 'left_stick_sensitivity', 'right_stick_sensitivity', 'color_filter',
+  'achievement_volume',
 ])
 
 export function percentageSlider(choices: string[], value: string, fallback = '100%') {

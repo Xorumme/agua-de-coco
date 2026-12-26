@@ -4,11 +4,75 @@ Aqui está o que mudou em cada versão do Agua de Coco, da mais nova para a mais
 
 | Versão | Situação | Destaque |
 |---|---|---|
+| [0.1.0](#010) | Publicada | Primeira versão estável: visual novo, conquistas e motor mais regular |
 | [0.1-rc.5](#01-rc5) | Publicada | Launcher novo, imagem mais nítida em 4K e menos peso na placa |
 | [0.1-rc.2](#01-rc2) | Publicada | Primeira versão pronta para usar |
 | [0.1-rc.1](#01-rc1) | Publicada | Ponto de partida |
 
 As versões rc.3 e rc.4 foram testes internos. O que elas trouxeram está somado na rc.5.
+A rc.6 não chegou a sair: o que ela trazia está na 0.1.0.
+
+---
+
+## 0.1.0
+
+A primeira versão estável. O projeto ganha rosto próprio, conquistas com aviso na tela e um motor que pesa menos no processador.
+
+### Visual
+
+- **Launcher, F10 e F9 com a mesma cara**: dia de sol na praia, com os painéis em turquesa de mar para não cansar os olhos.
+- Quem prefere um visual claro pode escolher **Cartão-postal** nas aparências do launcher.
+- **Dois idiomas no launcher**: português e inglês.
+- **Avisos de travamento em português**: as explicações que ainda apareciam em inglês no launcher foram traduzidas.
+
+### Conquistas
+
+- **Aviso na tela com som** ao desbloquear uma conquista, sem precisar de mod e sem internet.
+- **Nome e descrição acompanham o idioma do launcher.** Os nomes em português são tradução nossa.
+- Faz parte do motor: não é um mod separado. Se você usar um mod de conquistas conhecido, só ele mostra os avisos.
+- O progresso fica guardado junto dos seus saves.
+- No F10 e no launcher dá para mudar o volume, desligar ou escolher "Silencioso", que só guarda o progresso.
+- O som é próprio do projeto. Para usar outro, coloque um arquivo `achievement-sound.wav` na pasta `data`.
+
+### Imagem
+
+- **Sombra do sol**: mudança para firmar a borda. Nas nossas medições a diferença não apareceu.
+- **Exposição automática** mais estável: uma leitura fora de hora podia deixar um ambiente dourado ou uma noite azulada por um instante.
+- **Sombras de 16 bits** com o ajuste de profundidade correto.
+
+### Desempenho
+
+- **Motor afinado com o próprio jogo.** O programa foi compilado a partir de uma volta real pelo mapa, para acelerar o que ele mais usa. Na direção em alta velocidade, só essa mudança rendeu 3,4% a mais de FPS e piores quadros mais curtos.
+- **5 shaders** de sombra e reconstrução de imagem um pouco mais leves.
+
+### Resultados do benchmark
+
+Mesmo percurso, mesmos ajustes e mesmo PC da rc.5: VIrage 0.7.3, 4K com DLSS Qualidade, HDR e ray tracing ligados, sem geração de quadros. Uma volta completa com cada ajuste.
+
+| Percurso | Com DLSS 5 | Antes | Sem DLSS 5 | Antes |
+|---|---|---|---|---|
+| Estrada de Abismo Key | 37,3 FPS | 37,1 | 45,8 FPS | 45,1 |
+| Centro de Vice City | 31,9 FPS | 31,8 | 37,8 FPS | 37,1 |
+| Costa Atlântica | 33,7 FPS | 33,0 | 40,1 FPS | 39,2 |
+| Estrada de Port Gellhorn | 34,9 FPS | 34,9 | 42,7 FPS | 41,6 |
+| Casa do Jason | 32,6 FPS | 32,8 | 39,4 FPS | 38,8 |
+| Direção em alta velocidade | 30,4 FPS | 29,8 | 35,9 FPS | 35,1 |
+| **Média geral** | **32,7 FPS** | 32,4 | **39,2 FPS** | 38,4 |
+| 1% mais lento | 24,4 FPS | 23,1 | 28,2 FPS | 26,5 |
+| Quadros abaixo de 30 FPS | 17,9% | 22,4% | 1,2% | 3,1% |
+
+**Leitura sincera:** o ganho na média é pequeno, perto de 1 a 2%. O que mais muda é a regularidade: com DLSS 5, os quadros abaixo de 30 FPS caíram em cerca de um quinto. Ainda não são 30 FPS totalmente estáveis, e os 60 FPS sem DLSS 5 continuam longe.
+
+### Problemas conhecidos
+
+- Árvores e grama podem tremer ou cintilar.
+- No HDR, algumas cenas perdem detalhe nas áreas escuras.
+- O uso de memória de vídeo cresce em sessões longas.
+- Se o jogo for encerrado à força, o DLSS 5 fica desligado na abertura seguinte. Prefira sair pelo menu do jogo.
+
+### Créditos
+
+As conquistas vieram do larp-more-better, pelo Vodka. As melhorias de sombra e exposição vieram do Tequila e do larp-more-better, e o método de compilação, do Mandy. A lista de conquistas foi conferida na gta.wiki. A origem está anotada em cada arquivo.
 
 ---
 

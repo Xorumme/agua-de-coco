@@ -105,6 +105,7 @@ mod gamedisplay;
 mod outputrate;
 pub mod overlay;
 mod perf_flags;
+pub mod pgo;
 pub mod pipeline;
 mod primitive;
 pub mod query;

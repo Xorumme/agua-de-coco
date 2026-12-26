@@ -10425,6 +10425,9 @@ impl State {
         if p.indirect.hair_resolve {
             self.note_hair_tables();
         }
+        if p.indirect.exposure_sums {
+            crate::barriers::sync_wait(list);
+        }
         if !self.bind(list, p, true) {
             #[cfg(feature = "diagnostics")]
             my_counter_shard().failed(PrepPath::Direct, PrepFailure::Bind);
@@ -15946,6 +15949,9 @@ impl State {
         }
         if kind == DISPATCH && p.indirect.hair_resolve {
             self.note_hair_tables();
+        }
+        if kind == DISPATCH && p.indirect.exposure_sums {
+            crate::barriers::sync_wait(list);
         }
         let (arguments, len, count) = (records.address, records.bytes, records.counter);
         let Some(args) = self.memo.take_indirect(&mut self.indirect_args_pin, arguments, len, Asker::Indirect) else {

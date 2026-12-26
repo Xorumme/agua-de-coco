@@ -9,6 +9,10 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Custom, up to (\d+) GB\.$/, 'Custom, up to {0} GB.'],
   [/^Custom and small \(up to (\d+) GB\)\. Shader preparation and the game can crash with 0xC0000005 \/ 0xC0000409 when it runs out\.$/, 'Custom and small (up to {0} GB). Shader preparation and the game can crash with 0xC0000005 / 0xC0000409 when it runs out.'],
   [/^Version ([\d.]+)\. Older than ([\d.]+): update for DLSS 4 \/ Frame Generation and fewer driver resets\.$/, 'Version {0}. Older than {1}: update for DLSS 4 / Frame Generation and fewer driver resets.'],
+  [/^(.+) stopped unexpectedly \(0xC0000409\)\. This code alone does not identify the cause\. Check launcher\.log for the last error \(System → Logs → Open Logs Folder\)\.$/, '{0} stopped unexpectedly (0xC0000409). This code alone does not identify the cause. Check launcher.log for the last error (System → Logs → Open Logs Folder).'],
+  [/^(.+) ended with exit code (-?\d+) \((0x[0-9a-f]+)\)$/, '{0} ended with exit code {1} ({2})'],
+  [/^(.+) stopped on an illegal instruction \(0xC000001D\)( at [^ ]+|)\. Include your CPU model and launcher\.log in the report \(System → Logs → Open Logs Folder\)\.$/, '{0} stopped on an illegal instruction (0xC000001D){1}. Include your CPU model and launcher.log in the report (System → Logs → Open Logs Folder).'],
+  [/^Cannot verify the bundled shader pack \((.+)\)\. Restore the entire shader-replace folder from the matching release\.$/s, 'Cannot verify the bundled shader pack ({0}). Restore the entire shader-replace folder from the matching release.'],
   [/^Version ([\d.]+)\.$/, 'Version {0}.'],
   [/^Matches the recommendation for (\d+) GB: (.+)\.$/, 'Matches the recommendation for {0} GB: {1}.'],
   [/^Recommended for (\d+) GB: (.+)\.$/, 'Recommended for {0} GB: {1}.'],
@@ -124,6 +128,8 @@ export function backendText(source: string): string {
       if (template.startsWith('Recommended for ') || template.startsWith('Matches the recommendation ')) {
         values[1] = t(values[1])
       }
+      // What was running is a button of the launcher.
+      if (/^\{0\} (?:stopped|ended with exit code) /.test(template)) values[0] = t(values[0])
       // The stage of a failed DXR query is a fixed word.
       if (template.startsWith('Could not be checked (')) values[0] = t(values[0])
       return t(template, ...values)

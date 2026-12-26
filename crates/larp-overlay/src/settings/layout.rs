@@ -20,6 +20,7 @@ pub(super) const CLOSE: Rect =
     Rect::new(SIZE.width - 16.0 - CLOSE_WIDTH, (LEAD.y - TAB_HEIGHT) / 2.0, CLOSE_WIDTH, TAB_HEIGHT);
 pub(super) const TAB: TextStyle = TextStyle::new(Face::ItalicBold, 18.0);
 pub(super) const TITLE: TextStyle = TextStyle::new(Face::Heading, 18.0);
+pub(super) const CARD_TITLE: TextStyle = TextStyle::new(Face::Display, 18.0);
 pub(super) const NOTE: TextStyle = TextStyle::new(Face::Regular, 14.0);
 pub(super) const VALUE: TextStyle = TextStyle::new(Face::SemiBold, 15.5);
 pub(super) const BODY: TextStyle = TextStyle::new(Face::Regular, 14.5);
@@ -298,7 +299,7 @@ impl InfoCard {
         const FACT_MARGINS: f32 = BEFORE_FACTS + 12.0 - (FACT_HEIGHT - NOTE_HEIGHT);
         let Info { title, notice, about, facts, reset } = &view.info;
         let y = if view.vram.is_some() { VRAM.bottom() + 10.0 } else { VRAM.y };
-        let title = wrap(title, TITLE, INNER, 2);
+        let title = wrap(title, CARD_TITLE, INNER, 2);
         let title_y = y + 14.0;
         let notice_y = title_y + title.len() as f32 * TITLE_HEIGHT + 5.0;
         let reset_height = if *reset { BUTTON_HEIGHT } else { 0.0 };

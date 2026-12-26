@@ -23,7 +23,7 @@ pub mod widgets;
 
 pub use canvas::{Canvas, Picture};
 pub use geometry::{Point, Rect, Size};
-pub use notice::Notice;
+pub use notice::{Notice, TrophyTier};
 pub use perf::PerfView;
 pub use settings::SettingsView;
 pub use theme::{Rgb, Theme};

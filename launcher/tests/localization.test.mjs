@@ -235,11 +235,11 @@ test('Windows display language, regional aliases and manual overrides', async ()
     ['en-US', 'en'], ['es_MX', 'en'], ['ar-SA', 'en'], ['zh-SG', 'en'], ['xx', 'en'],
   ]) assert.equal(systemLocale([tag]), expected)
   assert.equal(systemLocale(['?', 'en-GB']), 'en')
-  assert.equal(await setLanguage('auto', 'pt-PT'), 'auto')
+  assert.equal(await setLanguage('auto', 'pt-PT'), 'pt-BR')
   assert.deepEqual(document.documentElement, { lang: 'pt-BR', dir: 'ltr' })
   assert.equal(t('Play'), 'Jogar')
   assert.equal(await setLanguage('pt-BR', 'en-US'), 'pt-BR')
-  assert.equal(await setLanguage('auto', 'en-US'), 'auto')
+  assert.equal(await setLanguage('auto', 'en-US'), 'en')
   assert.deepEqual(document.documentElement, { lang: 'en', dir: 'ltr' })
   assert.equal(t('Play'), 'Play')
   await setLanguage('en', null)
@@ -1642,6 +1642,28 @@ test('the rendered Allow tearing row is disabled and explained in every language
     launch.vsync = false
     const off = state.renderLaunchFieldRow(field)
     assert.ok(!off.includes('is-dimmed') && !/<input[^>]*\sdisabled/.test(off) && !off.includes(esc(t(hint))), code)
+  }
+  await setLanguage('en', null)
+})
+
+test('crash explanations and the shader pack notice are read in the language chosen', async () => {
+  const logs = ' (System → Logs → Open Logs Folder).'
+  const messages = [
+    'Play stopped unexpectedly (0xC0000409). This code alone does not identify the cause. Check launcher.log for the last error' + logs,
+    'Play ended with exit code -1 (0xffffffff)',
+    'Prepare Shaders stopped on an illegal instruction (0xC000001D). Include your CPU model and launcher.log in the report' + logs,
+    'Prepare Shaders stopped on an illegal instruction (0xC000001D) at a.dll+0x1f. Include your CPU model and launcher.log in the report' + logs,
+    'Game Assertion (0x80000003): Corrupted or truncated .rpf archive in your game folder. Re-copy your game files.',
+    'One or more files differ from the bundled shader pack. Restore the entire shader-replace folder from the matching release.',
+    'Cannot verify the bundled shader pack (Missing a.dxil). Restore the entire shader-replace folder from the matching release.',
+  ]
+  for (const code of languages) {
+    await setLanguage(code, null)
+    for (const message of messages) {
+      const read = backendText(message)
+      assert.notEqual(read, message, code)
+      assert.doesNotMatch(read, /undefined|\{\d+\}|^Play|^Prepare Shaders|This code alone|Restore the/, code)
+    }
   }
   await setLanguage('en', null)
 })

@@ -257,7 +257,7 @@ fn launcher_palettes_and_legacy_colors_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::default();
     for preset in [
-        "praia", "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk",
+        "praia", "postal", "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk",
     ] {
         config.theme.preset = preset.into();
         config.save(dir.path()).unwrap();
@@ -286,10 +286,10 @@ fn launcher_palettes_and_legacy_colors_round_trip() {
 fn retired_mission_choices_never_hide_saved_preferences() {
     let temp = tempfile::tempdir().unwrap();
     for choice in ["catering", "scriptRead", "unknown"] {
-        let saved = json!({"missionGuard": choice, "language": "de", "launch": {"steadierSound": true}});
+        let saved = json!({"missionGuard": choice, "language": "en", "launch": {"steadierSound": true}});
         fs::write(temp.path().join("launcher-config.json"), saved.to_string()).unwrap();
         let config = Config::read_saved(temp.path()).unwrap().unwrap();
-        assert_eq!(config.language, "de");
+        assert_eq!(config.language, "en");
         assert!(config.launch.steadier_sound);
         assert!(serde_json::to_value(config).unwrap().get("missionGuard").is_none());
     }

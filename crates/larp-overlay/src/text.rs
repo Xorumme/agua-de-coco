@@ -1,4 +1,4 @@
-//! Archivo, the launcher's typeface: measuring, wrapping and drawing.
+//! The launcher's typefaces, Archivo for text and figures and Limelight for titles: measuring, wrapping and drawing.
 
 use crate::canvas::Canvas;
 use crate::geometry::Point;
@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 
-/// The instances of Archivo the overlays use (weight, width).
+/// The faces the overlays use. Archivo's have their weight and width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Face {
     /// 500, 100%: running text.
@@ -23,6 +23,9 @@ pub enum Face {
     ItalicBold,
     /// Italic 900, 118%: the mark and the large figures.
     ItalicBlack,
+    /// Limelight: a page or card name. Its G reads like a C, so nothing the
+    /// player must tell apart at a glance ("GPU", "CPU") uses it.
+    Display,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,14 +47,15 @@ const CAP_HEIGHT: f32 = 686.0;
 
 impl Face {
     fn font(self) -> &'static FontRef<'static> {
-        static FONTS: LazyLock<[FontRef<'static>; 6]> = LazyLock::new(|| {
-            let files: [&[u8]; 6] = [
+        static FONTS: LazyLock<[FontRef<'static>; 7]> = LazyLock::new(|| {
+            let files: [&[u8]; 7] = [
                 include_bytes!("../assets/Regular.ttf"),
                 include_bytes!("../assets/SemiBold.ttf"),
                 include_bytes!("../assets/Bold.ttf"),
                 include_bytes!("../assets/Heading.ttf"),
                 include_bytes!("../assets/ItalicBold.ttf"),
                 include_bytes!("../assets/ItalicBlack.ttf"),
+                include_bytes!("../assets/Display.ttf"),
             ];
             files.map(|bytes| FontRef::try_from_slice(bytes).expect("embedded overlay font"))
         });
@@ -323,7 +327,7 @@ mod tests {
     use crate::Size;
     use Face::*;
 
-    const FACES: [Face; 6] = [Regular, SemiBold, Bold, Heading, ItalicBold, ItalicBlack];
+    const FACES: [Face; 7] = [Regular, SemiBold, Bold, Heading, ItalicBold, ItalicBlack, Display];
     const BODY: TextStyle = TextStyle::new(Regular, 14.5);
     const WHITE: Rgb = Rgb([255; 3]);
 
@@ -334,7 +338,10 @@ mod tests {
             for digit in 0..=9 {
                 assert_eq!(measure(&format!("1{digit}.7 ms"), style), measure("10.7 ms", style));
             }
-            assert!(measure("To", style) < measure("T", style) + measure("o", style));
+            // Limelight ships without kerning pairs.
+            if face != Display {
+                assert!(measure("To", style) < measure("T", style) + measure("o", style));
+            }
             for c in "×°…’“”–↑↓".chars() {
                 assert_ne!(face.font().glyph_id(c).0, 0);
             }
