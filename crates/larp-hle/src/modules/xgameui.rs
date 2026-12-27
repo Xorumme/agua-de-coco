@@ -50,37 +50,22 @@ extern "system" fn profile_card_result(_: This, block: *mut AsyncBlock) -> HRESU
     xasync::XAsyncGetResult(block, (&raw const PROFILE).cast(), 0, none, none.cast())
 }
 
-// Adapted from larp-more-better v0.7.0, GPL-3.0-or-later (862f596).
 extern "system" fn achievements_async(
     _: This,
     block: *mut AsyncBlock,
     _user: *const c_void,
     title_id: u32,
 ) -> HRESULT {
-    if !super::achievements::enabled() {
-        return missing::<9>(&OBJECT);
+    tracing::debug!(title_id, "XGameUiShowAchievementsAsync: opening achievements tab");
+    if crate::achievements::config().enabled {
+        larp_gpu::overlay::ingame::request_open_achievements();
     }
-    tracing::debug!(title_id, "XGameUiShowAchievementsAsync: local progress");
-    let hr = xasync::finished(block, (&raw const ACHIEVEMENTS).cast(), S_OK);
-    // Offline progress is available only for the running title.
-    if hr == S_OK && (title_id == 0 || title_id == crate::runtime::title().id) {
-        super::achievements::show_summary();
-    }
-    hr
+    xasync::finished(block, (&raw const ACHIEVEMENTS).cast(), S_OK)
 }
 
 extern "system" fn achievements_result(_: This, block: *mut AsyncBlock) -> HRESULT {
-    if !super::achievements::enabled() {
-        return missing::<10>(&OBJECT);
-    }
     let none = std::ptr::null_mut();
-    xasync::XAsyncGetResult(
-        block,
-        (&raw const ACHIEVEMENTS).cast(),
-        0,
-        none,
-        none.cast(),
-    )
+    xasync::XAsyncGetResult(block, (&raw const ACHIEVEMENTS).cast(), 0, none, none.cast())
 }
 
 /// The title treats `E_ABORT` as cancelled and goes on; any
@@ -156,7 +141,7 @@ mod dialog {
     const EM_LIMITTEXT: u32 = 0xc5;
 
     /// The dialog's state, behind its user data while it runs.
-    struct Entry {
+    pub(super) struct Entry {
         max: u32,
         typed: Option<String>,
     }
@@ -219,6 +204,25 @@ mod dialog {
         entry.typed
     }
 
+    /// Computes the UTF-16 buffer length (including NUL) from `GetWindowTextLengthW`,
+    /// safely handling negative error returns without `usize` wrap-around.
+    pub(super) fn text_buffer_len(raw_len: i32) -> usize {
+        usize::try_from(raw_len).unwrap_or(0).saturating_add(1)
+    }
+
+    /// Decodes UTF-16 dialog text returned by `GetWindowTextW`, clamping negative
+    /// or out-of-bounds counts to `buffer.len()`.
+    pub(super) fn decode_dialog_text(buffer: &[u16], copied: i32) -> String {
+        let len = usize::try_from(copied).unwrap_or(0).min(buffer.len());
+        String::from_utf16_lossy(&buffer[..len])
+    }
+
+    /// Converts a `GWLP_USERDATA` integer back to a non-null `Entry` pointer.
+    pub(super) fn entry_ptr(user_data: isize) -> Option<*mut Entry> {
+        let ptr = user_data as *mut Entry;
+        (!ptr.is_null()).then_some(ptr)
+    }
+
     extern "system" fn procedure(dialog: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
         // SAFETY: our dialog; its user data is the `Entry` from `ask`,
         // stored at WM_INITDIALOG.
@@ -227,19 +231,27 @@ mod dialog {
             match message {
                 wm::WM_INITDIALOG => {
                     wm::SetWindowLongPtrW(dialog, wm::GWLP_USERDATA, lparam);
-                    let entry = &*(lparam as *const Entry);
-                    wm::SendMessageW(edit, EM_LIMITTEXT, entry.max as WPARAM, 0);
-                    wm::SendMessageW(edit, EM_SETSEL, 0, -1);
-                    SetFocus(edit);
+                    if let Some(ptr) = entry_ptr(lparam) {
+                        let entry = &*ptr;
+                        if !edit.is_null() {
+                            wm::SendMessageW(edit, EM_LIMITTEXT, entry.max as WPARAM, 0);
+                            wm::SendMessageW(edit, EM_SETSEL, 0, -1);
+                            SetFocus(edit);
+                        }
+                    }
                     0 // focus set here
                 }
                 wm::WM_COMMAND => {
-                    let entry = &mut *(wm::GetWindowLongPtrW(dialog, wm::GWLP_USERDATA) as *mut Entry);
                     match (wparam & 0xffff) as i32 {
                         wm::IDOK => {
-                            let mut buffer = vec![0u16; wm::GetWindowTextLengthW(edit) as usize + 1];
-                            let n = wm::GetWindowTextW(edit, buffer.as_mut_ptr(), buffer.len() as i32);
-                            entry.typed = Some(String::from_utf16_lossy(&buffer[..n.max(0) as usize]));
+                            if let Some(ptr) = entry_ptr(wm::GetWindowLongPtrW(dialog, wm::GWLP_USERDATA))
+                                && !edit.is_null()
+                            {
+                                let mut buffer = vec![0u16; text_buffer_len(wm::GetWindowTextLengthW(edit))];
+                                let cap = i32::try_from(buffer.len()).unwrap_or(i32::MAX);
+                                let n = wm::GetWindowTextW(edit, buffer.as_mut_ptr(), cap);
+                                (*ptr).typed = Some(decode_dialog_text(&buffer, n));
+                            }
                             wm::EndDialog(dialog, 1);
                         }
                         wm::IDCANCEL => {
@@ -277,65 +289,3 @@ static VTABLE: Methods<20> = Methods([
     text_entry_size as *const (),     // 0x90
     text_entry_result as *const (),   // 0x98
 ]);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn achievements_slots_complete_as_a_pair() {
-        const CHILD: &str = "LARP_TEST_ACHIEVEMENT_UI";
-        if std::env::var_os(CHILD).is_none() {
-            for value in ["0", "1"] {
-                let out = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", std::thread::current().name().unwrap()])
-                    .env(CHILD, value)
-                    .output()
-                    .unwrap();
-                let log = String::from_utf8_lossy(&out.stdout);
-                assert!(
-                    out.status.success() && log.contains("1 passed"),
-                    "{log}{}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-            }
-            return;
-        }
-        assert_eq!(VTABLE.0[0x48 / 8], achievements_async as *const ());
-        assert_eq!(VTABLE.0[0x50 / 8], achievements_result as *const ());
-        let mut block = AsyncBlock {
-            queue: std::ptr::null(),
-            context: std::ptr::null_mut(),
-            callback: None,
-            internal: [0; 4],
-        };
-        let off = std::env::var(CHILD).unwrap() == "0";
-        super::super::achievements::set_mode(Some(if off { 0.0 } else { 2.0 }));
-        if off {
-            assert_eq!(
-                achievements_async(&OBJECT, &mut block, std::ptr::null(), 0),
-                xasync::E_NOTIMPL
-            );
-            assert_eq!(achievements_result(&OBJECT, &mut block), xasync::E_NOTIMPL);
-            assert!(!super::super::achievements::worker_started());
-            return;
-        }
-        assert_eq!(
-            achievements_async(&OBJECT, &mut block, std::ptr::null(), 0x7952_987a),
-            S_OK
-        );
-        assert_eq!(achievements_result(&OBJECT, &mut block), S_OK);
-        // A foreign title completes without opening the current title's store.
-        assert!(!super::super::achievements::worker_started());
-        assert_eq!(
-            achievements_async(&OBJECT, &mut block, std::ptr::null(), 0),
-            S_OK
-        );
-        assert_eq!(achievements_result(&OBJECT, &mut block), S_OK);
-        assert!(super::super::achievements::worker_started());
-        assert_eq!(
-            achievements_result(&OBJECT, std::ptr::null_mut()),
-            xasync::E_INVALIDARG
-        );
-    }
-}

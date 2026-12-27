@@ -1,12 +1,10 @@
 //! The settings file: an ini of `key = value` lines under `[section]`
 //! headers, with `;` or `#` comments. Kept as its lines, so that a value
-//! changed from the menu replaces only the value and every comment stays.
+//! changed from the menu replaces its one line and every comment stays.
 
-use larp_game::settings::{Page, Setting, When};
+use larp_game::settings::{Page, SETTINGS, Setting, When};
 
 pub(super) struct File {
-    bom: bool,
-    newline: &'static str,
     lines: Vec<String>,
 }
 
@@ -18,17 +16,23 @@ pub(super) struct Entry<'a> {
     pub(super) value: &'a str,
 }
 
-/// The key and the byte range of its value, excluding whitespace and comments.
-fn entry(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
-    let t = line.trim_start();
+/// A line's key and value, if it is a `key = value` line.
+fn entry(line: &str) -> Option<(&str, &str)> {
+    let t = line.trim();
     if t.is_empty() || t.starts_with([';', '#', '[']) {
         return None;
     }
     let (key, value) = t.split_once('=')?;
-    let value = value.trim_start();
-    let start = line.len() - value.len();
-    let value = value.split([';', '#']).next()?.trim_end();
-    Some((key.trim(), start..start + value.len()))
+    let value = value.split([';', '#']).next().unwrap_or("");
+    Some((key.trim(), value.trim()))
+}
+
+/// A `key = value` line's inline comment, from its `;` or `#` on (what
+/// [`entry`] leaves out of the value), trailing spaces left out.
+fn inline_comment(line: &str) -> Option<&str> {
+    let (_, value) = line.split_once('=')?;
+    let at = value.find([';', '#'])?;
+    Some(value[at..].trim_end())
 }
 
 /// The section a page's options are in.
@@ -36,18 +40,15 @@ pub(super) fn section(page: Page) -> &'static str {
     match page {
         Page::Picture => "picture",
         Page::Untested => "untested",
-        Page::Controller => "controller",
     }
 }
 
 impl File {
     pub(super) fn parse(text: &str) -> File {
-        let bom = text.starts_with('\u{feff}');
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        // A byte order mark (an editor's "UTF-8 with BOM") would otherwise
+        // stay on the first line and hide its key, as `controls.ini` skips it.
         File {
-            bom,
-            newline: if text.contains("\r\n") { "\r\n" } else { "\n" },
-            lines: text.lines().map(str::to_owned).collect(),
+            lines: text.trim_start_matches('\u{FEFF}').lines().map(str::to_owned).collect(),
         }
     }
 
@@ -67,23 +68,28 @@ impl File {
             entry(l).map(|(key, value)| Entry {
                 line: i + 1,
                 key,
-                value: &l[value],
+                value,
             })
         })
     }
 
-    /// Update the last occurrence in place. Append missing keys to their
-    /// section and missing sections to the end of the file.
+    /// `key = value` in place of the key's last line; a key the file does
+    /// not have goes at the end of its section, a section it does not have
+    /// at the end of the file. The replaced line's inline comment stays
+    /// after the new value.
     pub(super) fn set(&mut self, key: &str, value: &str, page: Page) {
-        for line in self.lines.iter_mut().rev() {
-            if let Some((k, range)) = entry(line)
-                && k == key
-            {
-                line.replace_range(range, value);
-                return;
-            }
-        }
         let line = format!("{key} = {value}");
+        if let Some(i) = self
+            .lines
+            .iter()
+            .rposition(|l| entry(l).is_some_and(|(k, _)| k == key))
+        {
+            self.lines[i] = match inline_comment(&self.lines[i]) {
+                Some(comment) => format!("{line} {comment}"),
+                None => line,
+            };
+            return;
+        }
         let header = format!("[{}]", section(page));
         match self.lines.iter().position(|l| l.trim() == header) {
             Some(start) => {
@@ -106,10 +112,30 @@ impl File {
         }
     }
 
+    pub(super) fn generator(&self) -> Option<&str> {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_generator")?;
+        self.entries()
+            .filter(|e| e.key == def.key && super::parse(def, e.value).is_some())
+            .map(|e| e.value)
+            .last()
+    }
+
     pub(super) fn text(&self) -> String {
-        let mut text = String::from(if self.bom { "\u{feff}" } else { "" });
-        text.push_str(&self.lines.join(self.newline));
-        text.push_str(self.newline);
+        let mut saved = File { lines: self.lines.clone() };
+        let streamline = self.generator().is_some_and(super::legacy_skodar);
+        for line in &mut saved.lines {
+            if entry(line).is_some_and(|(k, v)| k == "frame_generator" && super::legacy_skodar(v)) {
+                *line = match inline_comment(line) {
+                    Some(comment) => format!("frame_generator = dlss {comment}"),
+                    None => "frame_generator = dlss".to_owned(),
+                };
+            }
+        }
+        if streamline {
+            saved.set("streamline", "on", Page::Picture);
+        }
+        let mut text = saved.lines.join("\n");
+        text.push('\n');
         text
     }
 }
@@ -141,13 +167,32 @@ pub(super) fn values(setting: &Setting) -> String {
     out
 }
 
-/// When a change takes effect, as the file's comments and the menu say it.
+/// When a change takes effect, as the file's comments say it (always English).
 pub(super) fn when(when: When) -> String {
     match when {
         When::Now => "Takes effect at once.".into(),
         When::Reset => "Takes effect at once: the title makes its renderer's resources again.".into(),
         When::Start(why) => format!("Takes effect at the next start ({why})."),
     }
+}
+
+/// Localised version of [`when`] for the F10 overlay menu.
+pub(super) fn when_localized(when: When) -> String {
+    match when {
+        When::Now => larp_core::i18n::text("menu.effect.now").to_owned(),
+        When::Reset => larp_core::i18n::text("menu.effect.reset").to_owned(),
+        When::Start(why) => larp_core::i18n::format("menu.effect.start", &[&localize_start_reason(why)]),
+    }
+}
+
+fn localize_start_reason(why: &str) -> &str {
+    let key = match why {
+        "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
+        "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
+        "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
+        _ => return why,
+    };
+    larp_core::i18n::text(key)
 }
 
 /// The file as it is written when there is none: every option at its
@@ -164,18 +209,17 @@ pub(super) fn default_text() -> String {
 ; reported in the log and ignored.
 ",
     );
-    for page in [Page::Picture, Page::Controller, Page::Untested] {
+    for page in [Page::Picture, Page::Untested] {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
-            Page::Controller => out.push_str("; The controller: the DualSense, as the PS5 version has it, and what each\n; button presses while you play.\n"),
             Page::Untested => out.push_str(
                 "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
                  ; low, medium, high, ultra.\n",
             ),
         }
         out.push_str(&format!("[{}]\n", section(page)));
-        for s in super::definitions().filter(|s| s.page == page && !s.at_launch() && !s.ini_only()) {
+        for s in SETTINGS.iter().filter(|s| s.page == page) {
             out.push('\n');
             out.push_str(&format!("; {}. {}\n", s.label, s.about));
             let mut tail = format!("Values: {}. {}", values(s), when(s.when));
@@ -186,5 +230,63 @@ pub(super) fn default_text() -> String {
             out.push_str(&format!("{} = default\n", s.key));
         }
     }
+    // The layer's own keys (`super::LAYER_KEYS`), not in the menu.
+    out.push_str(
+        "\n; Layer settings read at startup.\n\
+         [layer]\n\
+         \n\
+         ; Pipeline cache folder. Where compiled pipelines (the driver's blobs) and the lists of the title's\n\
+         ; pipelines are kept, in place of the `pipelines` folder of the cache. A path with `;` or `#` in it\n\
+         ; cannot be written here (the variable takes any).\n\
+         ; Values: default, a folder's path. Takes effect at the next start. LARP_PIPELINE_CACHE_DIR wins over it.\n\
+         pipeline_cache_dir = default\n\
+         \n\
+         ; Keep warmed graphics pipelines resident in system RAM. Enable only on PCs with 64 GB\n\
+         ; or more of installed system RAM and sufficient commit headroom.\n\
+         ; Values: default (off), off, on. Takes effect at the next start. LARP_KEEP_GRAPHICS_PIPELINES wins.\n\
+         keep_graphics_pipelines = default\n",
+    );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        // Notepad's "UTF-8 with BOM" and PowerShell 5's `-Encoding UTF8`
+        // start the file with U+FEFF.
+        let file = File::parse("\u{FEFF}upscaler = fsr ; comment\n[picture]\nreflex = on\n");
+        let entries: Vec<(&str, &str)> = file.entries().map(|e| (e.key, e.value)).collect();
+        assert_eq!(entries, [("upscaler", "fsr"), ("reflex", "on")]);
+        assert_eq!(file.strays().count(), 0);
+
+        let commented = File::parse("\u{FEFF}; The settings\n[picture]\n");
+        assert_eq!(commented.strays().count(), 0);
+    }
+
+    #[test]
+    fn legacy_generator_round_trips_as_dlss_and_streamline() {
+        for alias in ["skodar", "SKODAR", "5"] {
+            let file = File::parse(&format!("[picture]\nframe_generator = {alias} ; keep\nstreamline = off\n"));
+            let text = file.text();
+            assert_eq!(text, "[picture]\nframe_generator = dlss ; keep\nstreamline = on\n");
+            assert_eq!(File::parse(&text).text(), text);
+        }
+    }
+
+    #[test]
+    fn a_value_changed_from_the_menu_keeps_its_lines_comment() {
+        let mut file = File::parse("[picture]\nupscaler = fsr ; best on my card\nreflex = on # boost stutters\nsharpening = 0.5\n");
+        file.set("upscaler", "dlss", Page::Picture);
+        file.set("reflex", "off", Page::Picture);
+        file.set("sharpening", "0.2", Page::Picture);
+        assert_eq!(
+            file.text(),
+            "[picture]\nupscaler = dlss ; best on my card\nreflex = off # boost stutters\nsharpening = 0.2\n"
+        );
+        let entries: Vec<(&str, &str)> = file.entries().map(|e| (e.key, e.value)).collect();
+        assert_eq!(entries, [("upscaler", "dlss"), ("reflex", "off"), ("sharpening", "0.2")]);
+    }
 }

@@ -84,8 +84,6 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
-    // SAFETY: just mapped, and no title code has run.
-    unsafe { crate::console_insn::patch_clzero_loops(loaded.base(), &loaded.info) }?;
     tracing::debug!(
         base = format_args!("{:#x}", loaded.base()),
         preferred = format_args!("{:#x}", loaded.info.image_base),
@@ -195,6 +193,22 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 impl LoadedImage {
+    /// Describe a Windows-owned image whose file has already been parsed.
+    /// The Windows loader owns its TLS callbacks and lifetime.
+    ///
+    /// # Safety
+    /// The module must match `info` and remain mapped until process exit.
+    /// Do not call `spawn_main` or `unload` on the returned view.
+    pub unsafe fn from_process_module(module: HMODULE, path: PathBuf, info: ImageInfo) -> Result<Self> {
+        anyhow::ensure!(!module.is_null(), "null Windows module");
+        let image = Self { module, path, info };
+        if !image.info.is_dll() {
+            anyhow::ensure!(unsafe { crate::tls::remember_native_index(image.base(), &image.info) }?,
+                "direct startup requires an OS-assigned TLS index");
+        }
+        Ok(image)
+    }
+
     pub fn base(&self) -> usize {
         self.module as usize
     }
@@ -231,6 +245,20 @@ impl LoadedImage {
         resolver: &dyn ImportResolver,
         policy: UnimplementedPolicy,
     ) -> Result<BindReport> {
+        self.bind_or_overlay(resolver, Some(policy))
+    }
+
+    /// Overlay compatibility bindings while retaining imports resolved by Windows.
+    /// The caller must invoke this before the title can execute.
+    pub fn overlay_imports(&self, resolver: &dyn ImportResolver) -> Result<BindReport> {
+        self.bind_or_overlay(resolver, None)
+    }
+
+    fn bind_or_overlay(
+        &self,
+        resolver: &dyn ImportResolver,
+        policy: Option<UnimplementedPolicy>,
+    ) -> Result<BindReport> {
         let mut report = BindReport::default();
         let mut slots: Vec<(u32, usize)> = Vec::with_capacity(self.info.import_count());
         let mut unresolved: Vec<(u32, &str, &ImportSymbol)> = Vec::new();
@@ -251,14 +279,15 @@ impl LoadedImage {
                         }
                         slots.push((entry.iat_slot_rva, address));
                     }
-                    Resolution::Missing => {
+                    Resolution::Missing if policy.is_some() => {
                         unresolved.push((entry.iat_slot_rva, &module.dll, &entry.symbol));
                     }
+                    Resolution::Missing => {}
                 }
             }
         }
 
-        if !unresolved.is_empty() {
+        if let Some(policy) = policy.filter(|_| !unresolved.is_empty()) {
             let mut block = ThunkBlock::new(unresolved.len())?;
             for (slot, dll, symbol) in unresolved {
                 let site: &'static ImportSite = Box::leak(Box::new(ImportSite {
@@ -400,6 +429,24 @@ impl LoadedImage {
         unsafe { self.tls_callbacks(reason, std::ptr::null_mut()) }
     }
 
+    /// Invokes a single TLS callback matching `target_rva` iff it is listed in
+    /// the image's TLS directory (`LARP_TLS_ELIDE=1` CRT `__dyn_tls_init` only).
+    ///
+    /// # Safety
+    /// See [`Self::run_tls_callbacks`].
+    unsafe fn run_single_tls_callback(&self, target_rva: u32, reason: u32) -> bool {
+        let Some(tls) = &self.info.tls else { return false };
+        if !tls.callback_rvas.contains(&target_rva) {
+            return false;
+        }
+        type TlsCallback = unsafe extern "system" fn(*mut c_void, u32, *mut c_void);
+        // SAFETY: `target_rva` is verified present in `tls.callback_rvas`.
+        let callback: TlsCallback = unsafe { std::mem::transmute(self.base() + target_rva as usize) };
+        // SAFETY: caller guarantees imports are bound.
+        unsafe { callback(self.module, reason, std::ptr::null_mut()) };
+        true
+    }
+
     /// # Safety
     /// See [`Self::run_tls_callbacks`].
     unsafe fn tls_callbacks(&self, reason: u32, reserved: *mut c_void) {
@@ -498,6 +545,19 @@ impl LoadedImage {
                 }
                 // SAFETY: forwarded from the caller of `spawn_main`.
                 unsafe { self.run_tls_callbacks(DLL_PROCESS_ATTACH) };
+                // Only when `LARP_TLS_ELIDE=1` actually elided guards: eagerly run
+                // ONLY the single verified CRT `__dyn_tls_init` callback (DLL_THREAD_ATTACH = 2)
+                // on `title-main` before `threads::attached`. Every guest worker thread spawned
+                // after `threads::attached(self.base())` automatically receives `DLL_THREAD_ATTACH`
+                // on all TLS callbacks (including `__dyn_tls_init`) via `.CRT$XLAV` `threads::on_thread`
+                // before entering its thread start routine, with zero double-attach on non-CRT callbacks.
+                if !self.info.is_dll()
+                    && crate::tls::elide_enabled()
+                    && let Some(target_rva) = crate::tls::dyn_tls_init_target_rva()
+                {
+                    // SAFETY: verified CRT `__dyn_tls_init` callback from TLS directory.
+                    unsafe { self.run_single_tls_callback(target_rva, 2) };
+                }
                 crate::threads::attached(self.base());
                 type Entry = unsafe extern "system" fn(*mut c_void) -> u32;
                 // SAFETY: the entry RVA came from the original image header.

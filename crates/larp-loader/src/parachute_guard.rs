@@ -59,7 +59,7 @@ pub(crate) fn read<const N: usize>(address: usize) -> Option<[u8; N]> {
     (ok != 0 && copied == N).then_some(bytes)
 }
 
-fn word(base: usize, offset: usize) -> Option<usize> {
+pub(crate) fn word(base: usize, offset: usize) -> Option<usize> {
     Some(usize::from_le_bytes(read(base.checked_add(offset)?)?))
 }
 
@@ -144,7 +144,7 @@ fn recover_for(base: usize, fault: &EXCEPTION_RECORD, ctx: &mut CONTEXT) -> bool
 }
 
 #[cfg(test)]
-#[path = "../../../scripts/tests/title_image.rs"]
+#[path = "../tests-support/title_image.rs"]
 mod title_image;
 
 #[cfg(test)]

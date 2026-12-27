@@ -1,0 +1,104 @@
+[meta]
+cache_epoch = "v080-a"
+console = "series-x"
+profile = "custom"
+setup_done = true
+shader_hash = "1b3ed57b2809074f3ad7d4a28fca95720ed75ce97af8cacba46905224044d077"
+
+[display]
+frame_pacing = "manual"
+frame_rate = 120
+hdr = true
+hdr_paper_white = 150
+hdr_peak_nits = 900
+hdr_tonemap = "reinhard"
+resolution = "3840x2160"
+
+[graphics]
+depth_of_field = false
+directional_shadow_quality = "high"
+dlss_nr = true
+dlss_nr_intensity = 100
+dlss_nr_scale = 100
+dlss_nr_skin = 75
+dlss_nr_structure = 100
+dlss_nr_tone = 100
+dlss_preset = "default"
+fg_backend = "off"
+fg_multiplier = "off"
+latency_mode = "reflex_boost"
+local_shadow_quality = "high"
+lod_scale = "1"
+motion_blur = true
+path_tracing = "off"
+rain_fix = true
+ray_reconstruction = true
+reflection_quality = "ultra"
+rt_gi_ultra = false
+rt_ultra = "off"
+sharpen_mode = "cas"
+sharpening = 0.2
+soft_shadows = "high"
+texture_bias = "auto"
+texture_detail = "full"
+tree_tessellation = false
+upscaler = "dlss"
+upscaler_mode = "quality"
+vignette = false
+volumetrics_quality = "high"
+vram_limit = "off"
+water_quality = "ultra"
+
+[graphics.game]
+language = "pt-BR"
+async_compute_enabled = "on"
+bvh_quality = "high"
+damage_models_enabled = "on"
+decal_quality = "high"
+decoration_resolution_shift = "0"
+deepsurface_quality = "high"
+directional_screen_space_shadow_quality = "2"
+fur_display_quality = "high"
+global_illumination_quality = "high"
+hair_gpu_memory_budget = "high"
+hair_simulation_quality = "high"
+lighting_quality = "high"
+map_msaa = "on"
+mirror_quality = "high"
+particle_quality = "high"
+ped_max_texture_quality = "ultra"
+ped_prop_max_texture_quality = "ultra"
+pom_quality = "high"
+rt_directional_shadows = "low"
+rt_dynamic_shadows = "on"
+rt_local_shadows = "low"
+rt_lod_light_shadows = "on"
+shadow_alpha_shadow_quality = "medium"
+shadow_alpha_tinted_shadows = "on"
+shadow_grass_shadows = "high"
+shadow_long_shadows = "on"
+shadow_particle_shadows = "on"
+subsurface_scatter_quality = "high"
+tessellation = "high"
+texture_quality = "high"
+texture_streaming_quality = "high"
+timecycle_quality = "medium"
+vehicle_hd_count = "2"
+vehicle_max_texture_quality = "ultra"
+volumetrics_lighting_quality = "medium"
+volumetrics_raymarch_resolution_unclamped = "off"
+vrs_enabled = "off"
+water_lighting_quality = "high"
+water_simulation_quality = "high"
+water_surface_wave_sim_quality = "high"
+water_tessellation_quality = "medium"
+weapon_max_texture_quality = "high"
+
+[controls]
+ds_haptics_gain = 8
+ds_vibration = 100
+first_person = false
+prompts = "playstation"
+
+[ui]
+perf_overlay = "mini"

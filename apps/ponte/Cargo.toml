@@ -1,0 +1,14 @@
+# aguadecoco.exe of 0.2.0: carries the engine and starts the game with it, for launchers and
+# updaters that know a single engine file. Its own workspace: it uses nothing of the engine's.
+[workspace]
+
+[package]
+name = "aguadecoco"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[profile.release]
+strip = true
+panic = "abort"

@@ -1,5 +1,5 @@
-// Adapted from lanjak's LarpCity #5459 tests via lucasreis1, vodka-rdna #51.
-//! Regression tests for a masked binary16 wave sum.
+//! Regression tests for masked binary16 wave sums on 64-lane hosts (vodka PR #1629)
+//! and AMD WGP globally coherent UAV lowering (`LARP_COHERENT_VIEWS`, larp #1119).
 
 use super::{HostShader, lower};
 use crate::native::{
@@ -8,6 +8,7 @@ use crate::native::{
 use crate::{ShaderError, io, ir, resource, structure};
 
 const S_ENDPGM: u32 = 0xBF81_0000;
+const S_BARRIER: u32 = 0xBF8A_0000;
 
 /// SOP1 `s_mov_b32 sdst, src0`.
 const fn s_mov_b32(sdst: u32, src0: u32) -> u32 {
@@ -34,6 +35,14 @@ const fn vopc(op: u32, s0: u32, v1: u32) -> u32 {
     0x7C00_0000 | op << 17 | v1 << 9 | s0
 }
 
+/// MUBUF `buffer_load_dword v<vdata>, off, s[srsrc:srsrc+3], 0`.
+const fn buffer_load_dword(vdata: u32, srsrc: u32) -> [u32; 2] {
+    [
+        0x38 << 26 | 0x0C << 18,
+        0x80 << 24 | (srsrc >> 2 & 0x1F) << 16 | vdata << 8,
+    ]
+}
+
 /// MUBUF `buffer_store_dword v<vdata>, off, s[srsrc:srsrc+3], 0`.
 const fn buffer_store_dword(vdata: u32, srsrc: u32) -> [u32; 2] {
     [
@@ -46,11 +55,7 @@ const fn buffer_store_dword(vdata: u32, srsrc: u32) -> [u32; 2] {
 /// go on, the others are elsewhere (a dispatch's bound check).
 const BOUND: u32 = vopc(0xD4, 0, 0);
 
-/// The title's wave sum of 16-bit floats (b22a16a178976e1b at 0x19c-0x1e8): the term in
-/// `v7`'s low half, +0 from every lane outside EXEC (`s_or_saveexec_b64 s[4:5], -1`,
-/// `v_cndmask_b32 v1, 0, v7, s[4:5]`), four DPP additions, `v_permlanex16_b32`, the halves of
-/// 32 lanes added through `v_readlane_b32` (lanes 32 and 0) into `s7`, and EXEC back from
-/// `s[4:5]`.
+/// The title's wave sum of 16-bit floats (b22a16a178976e1b at 0x19c-0x1e8).
 const TITLE_HALF_SUM: [u32; 20] = [
     0xBE84_25C1,
     0xD501_0001,
@@ -74,12 +79,7 @@ const TITLE_HALF_SUM: [u32; 20] = [
     0xBEFE_0404,
 ];
 
-/// A console wave64 compute program in a group of 64 threads: root constants in `s0..s3`,
-/// the table of a raw buffer in `s4` (its descriptor loaded to `s[8:11]`), then `body`, then
-/// `v1` stored to the buffer (where the body ends with a wave sum: the sum in `s7`, as the
-/// title reads it, moved to `v1`). Through [`super::emit`] (its retries included), as on a host of
-/// 64-lane waves.
-fn translated(body: &[u32]) -> Result<HostShader, ShaderError> {
+fn translated_with(body: &[u32], amd: bool) -> Result<HostShader, ShaderError> {
     let mut words = vec![s_mov_b32(5, 0x80)];
     words.extend_from_slice(&s_load_dwordx4(8, 4));
     words.extend_from_slice(body);
@@ -123,7 +123,8 @@ fn translated(body: &[u32]) -> Result<HostShader, ShaderError> {
         }),
         code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
     };
-    let was = lower::TEST_HOST_WAVE32.replace(Some(false));
+    let was_wave = lower::TEST_HOST_WAVE32.replace(Some(false));
+    let was_amd = lower::TEST_HOST_AMD.replace(Some(amd));
     let r = (|| {
         let p = ir::build(&native.code, native.wave64, native.vgprs)?;
         let st = structure::structure(&p)?;
@@ -138,11 +139,15 @@ fn translated(body: &[u32]) -> Result<HostShader, ShaderError> {
         };
         super::emit(&c, &native, &p, &st, &io, &res)
     })();
-    lower::TEST_HOST_WAVE32.set(was);
+    lower::TEST_HOST_AMD.set(was_amd);
+    lower::TEST_HOST_WAVE32.set(was_wave);
     r
 }
 
-/// The DXIL operations (`dx.op.*`) a translation calls.
+fn translated(body: &[u32]) -> Result<HostShader, ShaderError> {
+    translated_with(body, false)
+}
+
 fn ops(dxil: &[u8]) -> Vec<String> {
     let mut names: Vec<String> = lower::int_image_load_tests::dxil_names(dxil)
         .into_iter()
@@ -153,11 +158,23 @@ fn ops(dxil: &[u8]) -> Vec<String> {
     names
 }
 
-/// A model of the console's tree (`wave::buddies`: lanes 2k and 2k+1, then pairs of those,
-/// ... then the two halves) over 64 terms, the lanes outside `here` +0, and of the lowering:
-/// each lane here adds, step by step, the partial sum of the first lane here of its
-/// partner's run of 2^step lanes, +0 where that run has no lane here. `add` is commutative
-/// and not associative, as `v_add_f16` is: the order of the additions shows.
+fn int_constants(dxil: &[u8]) -> std::collections::BTreeSet<i64> {
+    let mut seen = std::collections::BTreeSet::new();
+    lower::cube_least_level_tests::dxil_records(dxil, |block, code, ops| {
+        if block == Some(11) && code == 4 && let Some(&v) = ops.first() {
+            let magnitude = (v >> 1) as i64;
+            seen.insert(if v & 1 != 0 { -magnitude } else { magnitude });
+        }
+    });
+    seen
+}
+
+fn first_here(here: u64, base: u32, n: u32) -> Option<usize> {
+    let word = if base < 32 { here as u32 } else { (here >> 32) as u32 };
+    let run = word >> (base & 31) & u32::MAX >> (32 - n);
+    (run != 0).then(|| (base + run.trailing_zeros()) as usize)
+}
+
 #[test]
 fn a_sum_read_from_the_first_lane_here_of_each_run_is_the_console_tree() {
     let add = |a: f32, b: f32| a + b;
@@ -180,27 +197,21 @@ fn a_sum_read_from_the_first_lane_here_of_each_run_is_the_console_tree() {
             .map(|_| (next() % 2_000_001) as f32 / 977.0 - 1000.0)
             .collect();
         let term = |l: usize| if here >> l & 1 != 0 { terms[l] } else { 0.0 };
-        // the console: the balanced tree over all 64 lanes
         let mut level: Vec<f32> = (0..64).map(term).collect();
         while level.len() > 1 {
             level = level.chunks(2).map(|p| add(p[0], p[1])).collect();
         }
         let console = level[0];
-        // the lowering
         let mut sum: Vec<f32> = (0..64).map(term).collect();
         for step in 0..6 {
             let before = sum.clone();
-            for lane in (0..64).filter(|&l| here >> l & 1 != 0) {
+            for lane in (0..64u32).filter(|&l| here >> l & 1 != 0) {
                 let base = (lane ^ 1 << step) & !((1 << step) - 1);
-                let run = here >> base & ((1u64 << (1 << step)) - 1);
-                let theirs = if run == 0 {
-                    0.0
-                } else {
-                    before[base + run.trailing_zeros() as usize]
-                };
-                sum[lane] = add(before[lane], theirs);
+                let theirs = first_here(here, base, 1 << step).map_or(0.0, |from| before[from]);
+                sum[lane as usize] = add(before[lane as usize], theirs);
             }
         }
+        assert_eq!(first_here(here, 0, 1).map_or(0.0, |from| terms[from]), term(0), "lanes {here:#x}");
         for lane in (0..64).filter(|&l| here >> l & 1 != 0) {
             assert_eq!(
                 sum[lane].to_bits(),
@@ -211,26 +222,15 @@ fn a_sum_read_from_the_first_lane_here_of_each_run_is_the_console_tree() {
     }
 }
 
-/// The title's sum where every lane runs is the plain butterfly of lane reads; behind a bound
-/// check (`v_cmpx_gt_u32`, lanes past the bound elsewhere) it translates too, the lanes here
-/// taken from a ballot.
 #[test]
 fn a_16_bit_wave_sum_where_not_every_lane_runs_translates_on_a_64_lane_host() {
-    let mut every = vec![vop1(0x01, 7, 256)]; // v_mov_b32 v7, v0
+    let mut every = vec![vop1(0x01, 7, 256)];
     every.extend_from_slice(&TITLE_HALF_SUM);
-    every.push(vop1(0x01, 1, 7)); // v_mov_b32 v1, s7
+    every.push(vop1(0x01, 1, 7));
     let every = translated(&every).expect("every lane runs");
     let every = ops(&every.dxil);
-    assert!(
-        every.iter().any(|o| o.starts_with("dx.op.waveReadLaneAt")),
-        "{every:?}"
-    );
-    assert!(
-        !every
-            .iter()
-            .any(|o| o.starts_with("dx.op.waveActiveBallot")),
-        "{every:?}"
-    );
+    assert!(every.iter().any(|o| o.starts_with("dx.op.waveReadLaneAt")), "{every:?}");
+    assert!(!every.iter().any(|o| o.starts_with("dx.op.waveActiveBallot")), "{every:?}");
 
     let mut bounded = vec![
         vop1(0x01, 7, 256),
@@ -238,23 +238,53 @@ fn a_16_bit_wave_sum_where_not_every_lane_runs_translates_on_a_64_lane_host() {
         s_cbranch_execz(TITLE_HALF_SUM.len() as u32 + 1),
     ];
     bounded.extend_from_slice(&TITLE_HALF_SUM);
-    bounded.push(vop1(0x01, 1, 7)); // v_mov_b32 v1, s7
+    bounded.push(vop1(0x01, 1, 7));
     let bounded = translated(&bounded).expect("behind the bound check");
     let bounded = ops(&bounded.dxil);
-    assert!(
-        bounded
-            .iter()
-            .any(|o| o.starts_with("dx.op.waveActiveBallot")),
-        "{bounded:?}"
-    );
-    assert!(
-        bounded
-            .iter()
-            .any(|o| o.starts_with("dx.op.waveReadLaneAt")),
-        "{bounded:?}"
-    );
-    assert!(
-        bounded.iter().any(|o| o.starts_with("dx.op.unaryBits")),
-        "{bounded:?}"
-    );
+    assert!(bounded.iter().any(|o| o.starts_with("dx.op.waveActiveBallot")), "{bounded:?}");
+    assert!(bounded.iter().any(|o| o.starts_with("dx.op.waveReadLaneAt")), "{bounded:?}");
+    assert!(bounded.iter().any(|o| o.starts_with("dx.op.unaryBits")), "{bounded:?}");
+}
+
+#[test]
+fn a_16_bit_wave_sum_where_not_every_lane_runs_masks_each_run() {
+    let mut bounded = vec![
+        vop1(0x01, 7, 256),
+        BOUND,
+        s_cbranch_execz(TITLE_HALF_SUM.len() as u32 + 1),
+    ];
+    bounded.extend_from_slice(&TITLE_HALF_SUM);
+    bounded.push(vop1(0x01, 1, 7));
+    let bounded = int_constants(&translated(&bounded).expect("behind the bound check").dxil);
+    for mask in [3, 15, 255] {
+        assert!(bounded.contains(&mask), "{mask:#x} missing from {bounded:?}");
+    }
+    let mut every = vec![vop1(0x01, 7, 256)];
+    every.extend_from_slice(&TITLE_HALF_SUM);
+    every.push(vop1(0x01, 1, 7));
+    let every = int_constants(&translated(&every).expect("every lane runs").dxil);
+    for mask in [3, 15, 255] {
+        assert!(!every.contains(&mask), "{mask:#x} in the plain sum: {every:?}");
+    }
+}
+
+#[test]
+fn coherent_views_policy_defaults_on_for_amd_only() {
+    assert!(!lower::coherent_views_for(None, false));
+    assert!(lower::coherent_views_for(None, true));
+    assert!(lower::coherent_views_for(Some("1"), false));
+    assert!(!lower::coherent_views_for(Some("0"), true));
+}
+
+#[test]
+fn amd_compute_barrier_uav_exchange_marks_uav_globally_coherent() {
+    let mut body = Vec::new();
+    body.extend_from_slice(&buffer_load_dword(1, 8));
+    body.push(S_BARRIER);
+    let non_amd = translated_with(&body, false).expect("non-amd");
+    let amd = translated_with(&body, true).expect("amd");
+    let non_amd_k = int_constants(&non_amd.dxil);
+    let amd_k = int_constants(&amd.dxil);
+    assert!(non_amd_k.contains(&0x100b) && !non_amd_k.contains(&0x500b), "{non_amd_k:?}");
+    assert!(amd_k.contains(&0x500b), "{amd_k:?}");
 }

@@ -109,10 +109,10 @@ impl At {
 
 /// In place of `gbuf_create_resource(buf, init) -> byte`.
 ///
-/// The buffer (`rage_gpu_buffer`): +8 the count (dword), +0xC the stride
+/// The buffer (`title_gpu_buffer`): +8 the count (dword), +0xC the stride
 /// (low 12 bits), +0xE the bind, +0x10 mem_flags (cpu_kind bits 0-1, owned
 /// bit 2, gpu_kind bits 3-4), +0x18 the memory, +0x20 the resource object,
-/// +0x38 the GPU address or record. `init` (`rage_buffer_init_data`): +0 a
+/// +0x38 the GPU address or record. `init` (`title_buffer_init_data`): +0 a
 /// source, +8 its bytes, +0x10 memory to make the buffer at.
 extern "system" fn create(buf: usize, init: usize) -> u64 {
     let wcheap = WCHEAP_CREATES.load(Ordering::Relaxed);
@@ -228,6 +228,9 @@ unsafe fn create_buffer(buf: usize, init: usize) -> bool {
             let record = slot[0];
             put::<u64>(buf + 0x38, record);
             let main = a.global(a.p.globals.device_main) as usize;
+            if record == 0 {
+                return true;
+            }
             if get::<u8>(main + 0x18) != 0 {
                 let view: [u64; 2] = [gpu, u64::from(rounded)];
                 // SAFETY: the title's main device; its method +0x88 writes a
@@ -283,6 +286,32 @@ extern "system" fn compute_root_view(context: usize, address: u64, size: u64) ->
     }
 }
 
+fn bvh_index_count(packed: usize, ib: usize, read_count: impl FnOnce(usize) -> u32) -> u32 {
+    if packed != 0 {
+        (read_count(packed + 0xA) & 0x7F_FFFF) * 3
+    } else if ib != 0 {
+        read_count(ib + 8)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bvh_indices_follow_the_available_source() {
+    assert_eq!(bvh_index_count(0, 0, |_| panic!("no source to read")), 0);
+    let packed = |at| {
+        assert_eq!(at, 0x100A);
+        0xFF80_0007
+    };
+    assert_eq!(bvh_index_count(0x1000, 0, packed), 21);
+    assert_eq!(bvh_index_count(0x1000, 0x2000, packed), 21);
+    assert_eq!(bvh_index_count(0, 0x2000, |at| {
+        assert_eq!(at, 0x2008);
+        17
+    }), 17);
+}
+
 /// In place of `xmem_bvh_title_geometry_from_drawable_q(out, geometry,
 /// opaque, own_format)`: the 48-byte geometry `out` from the drawable's
 /// `geometry` (+8 the vertex buffer, whose +0x40 is its format; +0x10 the
@@ -295,7 +324,7 @@ extern "system" fn bvh_geometry(out: usize, geometry: usize, opaque: u64, own_fo
         let packed = get::<usize>(geometry + 0x40);
         let vb = get::<usize>(geometry + 8);
         let ib = get::<usize>(geometry + 0x10);
-        let indices = if packed != 0 { (get::<u32>(packed + 0xA) & 0x7F_FFFF).wrapping_mul(3) } else { get::<u32>(ib + 8) };
+        let indices = bvh_index_count(packed, ib, |at| get::<u32>(at));
         let format = get::<usize>(vb + 0x40);
         let flags = ((opaque as u8).wrapping_add(opaque as u8) | (get::<u8>(out) & 0xF8)).wrapping_add(1);
         put::<u8>(out, flags);
