@@ -1,107 +1,98 @@
 <div align="center">
 
-<img src="docs/imagens/logo.png" alt="Logo do Agua de Coco: um coco verde aberto, com água espirrando e um canudo" width="280">
+<img src="docs/imagens/capa.svg" alt="Agua de Coco: GTA VI no PC, com a imagem em primeiro lugar" width="100%">
 
-# Agua de Coco
-
-**GTA VI no PC, com a imagem em primeiro lugar.**
-
-Um projeto pessoal, em português, feito e testado em um único computador.
-
-[Baixar](https://github.com/Xorumme/agua-de-coco/releases) · [Guia técnico](docs/guia-tecnico.md) · [Notas da versão](PATCH-NOTES.md) · [Relatar problema](https://github.com/Xorumme/agua-de-coco/issues)
+**[Baixar](https://github.com/Xorumme/agua-de-coco/releases)** · [Primeiro gole](#primeiro-gole) · [Bandeiras de hoje](#bandeiras-de-hoje) · [Como a gente testa](#como-a-gente-testa) · [Notas da versão](PATCH-NOTES.md)
 
 </div>
 
----
+Uma pessoa, um PC e uma teimosia: jogar GTA VI em **4K HDR, com ray tracing e a melhor imagem possível**, sem precisar decifrar dezenas de opções em inglês.
 
-## O projeto
+O Agua de Coco roda no Windows a versão de Xbox Series que você já tem. O launcher, o menu dentro do jogo e as conquistas falam português.
 
-O Agua de Coco é uma camada de compatibilidade que roda a versão de Xbox Series do GTA VI no Windows,
-a partir de uma cópia que você já tem.
+## Bandeiras de hoje
 
-Ele nasceu de uma vontade simples: jogar com a melhor imagem possível em uma tela 4K HDR, sem precisar
-decifrar dezenas de opções em inglês.
+Na praia, a bandeira avisa como está o mar antes de você entrar. Aqui é igual.
 
-## Nosso foco
-
-- **Imagem primeiro.** Nitidez, HDR e luz vêm antes de números altos de FPS.
-- **Quadro constante.** Preferimos estabilidade a um pico bonito no contador.
-- **Tudo em português.** O menu do jogo e o launcher são feitos para quem fala português.
-- **Placas NVIDIA RTX.** Os ajustes giram em torno do DLSS e da reconstrução de raios.
-
-### Nossas metas
-
-Sempre em 4K com DLSS Qualidade (imagem gerada em 1440p e ampliada para 4K) e **sempre com HDR**:
-
-| Meta | DLSS 5 | FPS |
-|---|---|---|
-| Agora | Ligado | 30 estáveis |
-| Agora | Desligado | 60 |
-| Futuro | Ligado | 60 |
-
-São metas, não promessas: ainda estamos trabalhando para chegar a cada uma delas.
-
-## Testado em um só PC
-
-Preferimos ser sinceros: tudo aqui é testado em **uma única máquina**.
-
-| Peça | Modelo |
+| | Como está |
 |---|---|
-| Placa de vídeo | GeForce RTX 5080, 16 GB |
-| Processador | Ryzen 7 7800X3D |
-| Tela | 4K OLED HDR, 240 Hz |
-| Sistema | Windows 11 |
+| 🟢 **Pode entrar** | 4K com DLSS Qualidade, HDR e ray tracing em uma RTX 5080 · conquistas com aviso na tela · launcher em português e inglês |
+| 🟡 **Entre com atenção** | DLSS 5 em 100 %: a média passa de 30 FPS, mas os trechos pesados ainda caem abaixo disso · DualSense, que passou nos testes automáticos mas ainda não em horas de jogo · as versões de teste (RC) |
+| 🔴 **Ainda não** | 60 FPS com DLSS 5 |
+| ⚪ **Não é nossa praia** | Placas de vídeo AMD e Intel. Não são e não serão o objetivo: [entenda](#para-quem-é) |
 
-Em um PC parecido, a chance de ir bem é maior. Em outros, pode funcionar, pode exigir ajustes ou pode nem abrir.
-Placas AMD e Intel não foram testadas.
+## Para quem é
 
-## Onde estamos
+Este projeto existe para **um setup só: placa NVIDIA RTX, processador Ryzen e tela 4K HDR**. Ele está no GitHub porque pode ajudar quem tem um PC parecido.
 
-A **0.1.0** é a primeira versão estável. Traz visual próprio, conquistas com aviso na tela e um motor mais regular:
+**Placas de vídeo AMD e Intel não são e não serão nosso objetivo.** Na 0.2.0, as tecnologias que só servem a elas, como FSR e XeSS, saíram do menu e não são carregadas. Assim, todo o trabalho vai para o que usamos de verdade. Se essa é a sua placa, outros projetos vão te atender melhor.
+
+## Como a gente testa
+
+Cada teste responde a uma pergunta diferente. Estes são os números da série **0.2.0**, em 26 e 27 de dezembro de 2026:
+
+<img src="docs/imagens/testes.svg" alt="360 voltas completas no VIrage 1.0.0, 6 percursos, 41 minutos de sessão longa, 1 PC de teste" width="100%">
+
+| Teste | Com o quê | O que ele responde |
+|---|---|---|
+| **Volta curta**, cerca de 30 s medidos | [VIrage](https://github.com/VIrage-bench/VIrage) 1.0.0 | Esta mudança ajudou ou atrapalhou? |
+| **Cidade, estrada e alta velocidade** | VIrage 1.0.0 | O ganho aparece em lugares diferentes? |
+| **Sessão longa**, 41 min | Percurso próprio: 12 passagens por 9 lugares, de dia, à noite e na chuva | Cai? A memória enche? Fica mais lento com o tempo? |
+| **Uso de verdade** | Roteiro próprio | Abrir o menu, minimizar ou trocar a resolução quebra algo? |
+| **Fotos em 4K** | Captura do próprio motor | A imagem mudou onde não devia? |
+
+**As regras da casa**
+
+- Sempre 4K com DLSS Qualidade, HDR e ray tracing. Com DLSS 5, sempre em 100 %.
+- Outro programa pesou no PC durante a volta? Ela não vale.
+- O número saiu estranho? A volta é repetida.
+- As 360 voltas incluem versões de laboratório e o Larp More Better, que medimos para comparar. Outras 18 falharam ou foram descartadas, e não entram na conta.
+
+**O que a sessão longa mostrou:** com DLSS 5 e Frame Gen 2x, nenhuma queda. A média foi de 29,4 para 29,0 quadros reais entre a primeira e a última passagem. A memória da placa ficou entre 11,5 e 12,2 GB. Foi feita durante a preparação da rc.4; a versão seguinte ainda não completou a dela.
+
+## Quanto rende
+
+RTX 5080, 4K com DLSS Qualidade, HDR e ray tracing. O segundo número é a média do 1 % de quadros mais lentos.
+
+| Versão | Situação | Com DLSS 5 | Sem DLSS 5 |
+|---|---|---|---|
+| **0.1.0** estável | Percurso do VIrage 0.7.3 | 32,7 · 24,4 | 39,2 · 28,2 |
+| **0.2.0-rc.4** teste | Centro da cidade | 31,4 · 27,8 | |
+| **0.2.0-rc.4** teste | Trecho pesado, a 360 km/h | 30,9 · 25,2 | |
+
+As duas versões foram medidas em percursos diferentes, então não compare uma linha com a outra.
+
+**Para onde vamos:** 30 FPS firmes com DLSS 5 e 60 sem ele. Depois, 60 com ele. São metas, não promessas.
+
+## Primeiro gole
+
+1. Baixe em [Releases](https://github.com/Xorumme/agua-de-coco/releases) e extraia em uma pasta própria. A **0.1.0** é a estável; as **RC** são para quem gosta de testar.
+2. Abra o launcher e mostre onde está o jogo. Ele baixa o que falta da NVIDIA.
+3. Espere a primeira abertura. Ela prepara os shaders e demora bem mais que as outras.
+4. Dentro do jogo, **F10** abre os ajustes.
 
 <div align="center">
-<img src="docs/imagens/launcher.png" alt="Tela inicial do launcher, com o tema de praia e as predefinições de qualidade" width="820">
+<img src="docs/imagens/launcher.png" alt="Tela inicial do launcher, com tema de praia e predefinições de qualidade" width="820">
 </div>
 
-**Onde o desempenho está hoje**, em 4K com DLSS Qualidade, HDR e ray tracing:
+## O PC de teste
 
-| DLSS 5 | Média | 1% mais lento |
-|---|---|---|
-| Ligado | 32,7 FPS | 24,4 FPS |
-| Desligado | 39,2 FPS | 28,2 FPS |
+Tudo aqui foi medido em **uma única máquina**: GeForce RTX 5080 de 16 GB, Ryzen 7 7800X3D, tela 4K OLED HDR de 240 Hz e Windows 11.
+Se o seu PC é parecido, a chance de ir bem é maior. Se não é, pode funcionar, pode pedir ajustes ou pode nem abrir.
 
-Os detalhes estão nas [notas da versão](PATCH-NOTES.md#resultados-do-benchmark).
+Algo deu errado? [Conte para a gente](https://github.com/Xorumme/agua-de-coco/issues): seu PC, o que aconteceu e em que lugar do jogo. Se puder, mande o log.
 
-**O que ainda incomoda:**
+## Do que é feito
 
-- Árvores e grama podem tremer ou cintilar.
-- No HDR, algumas cenas perdem detalhe nas áreas escuras.
-- O uso de memória de vídeo cresce em sessões longas.
+| Ingrediente | De quem |
+|---|---|
+| Motor da 0.2.0 | [Larp More Better](https://github.com/larp-more-better/larp-more-better) 0.9.1, com os nossos ajustes |
+| Launcher, e o motor da 0.1.0 | Vodka 0.9.2, que veio do larp ([README original](docs/VODKA-README.md)) |
+| Benchmark | [VIrage](https://github.com/VIrage-bench/VIrage): 0.7.3 na 0.1.0 e 1.0.0 na 0.2.0 |
+| Correções e ideias | Mandy, Coroq, Darner, Suspect, Vodka Continued e outros, citados nas [notas da versão](PATCH-NOTES.md) |
 
-## Como começar
-
-1. Baixe a versão mais recente em [Releases](https://github.com/Xorumme/agua-de-coco/releases) e extraia em uma pasta própria.
-2. Abra o launcher e informe onde está o jogo.
-3. Deixe-o instalar os componentes que faltam. Os arquivos do DLSS não vão no pacote, por causa da licença da NVIDIA.
-4. No jogo, aperte **F10** para abrir os ajustes.
-
-Para compilar por conta própria, veja o [guia técnico](docs/guia-tecnico.md).
-
-## Encontrou um problema?
-
-[Abra um relato](https://github.com/Xorumme/agua-de-coco/issues) com o seu PC, o que aconteceu e em que lugar do jogo.
-Se tiver o log, melhor ainda. Como há só uma máquina de teste, nem tudo poderá ser reproduzido ou corrigido.
-
-## Origem e licença
-
-O Agua de Coco parte do **Vodka 0.9.2** e segue por conta própria. O crédito pela base é de quem criou o Vodka e o larp;
-o [README original](docs/VODKA-README.md) está preservado aqui.
-
-Código aberto sob a licença [GPL-3.0-or-later](LICENSE). Bibliotecas de terceiros mantêm as próprias licenças.
-
----
+Para compilar, veja o [guia técnico](docs/guia-tecnico.md). Código aberto sob a [GPL-3.0-or-later](LICENSE).
 
 <div align="center">
-<sub>Projeto independente e não oficial, feito por fã.<br>
-Nenhum arquivo do jogo é distribuído aqui. É preciso ter a sua própria cópia.</sub>
+<sub>Projeto independente e não oficial, feito por fã. Nenhum arquivo do jogo é distribuído aqui: é preciso ter a sua própria cópia.</sub>
 </div>
