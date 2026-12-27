@@ -1,16 +1,18 @@
-//! The title scales its own effects. At zero it can still submit nonzero
-//! GameInput levels, trigger effects and PadHaptics audio. Mute all three,
-//! without applying a second gain curve at any other slider position.
+//! In-game "Vibration & Haptics Strength" gate (#17).
+//!
+//! The title scales its own rumble, adaptive trigger, and `PadHaptics` levels
+//! for positions 1..=10, but at 0 it can still submit nonzero GameInput rumble,
+//! trigger effects, and `PadHaptics` audio. Mute all three at 0 and discard any
+//! queued audio/trigger/motor requests without applying a second gain curve at
+//! positions 1..=10.
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{haptics, playstation};
 
-// Even generations are audible. Invalidate requests on each edge so even
-// a mute/unmute between worker ticks cannot replay a held effect.
+/// Even generations are audible; odd generations are muted. Incrementing on
+/// every edge prevents stale queued requests from replaying after a mute/unmute
+/// cycle between worker ticks.
 static GENERATION: AtomicU32 = AtomicU32::new(0);
-
-/// The slider, 0 to 10; anything else before the title has told it.
-static STRENGTH: AtomicU32 = AtomicU32::new(u32::MAX);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Feedback(u32);
@@ -40,32 +42,16 @@ impl Feedback {
         if !self.enabled() {
             return Motors::default();
         }
-        // Even generation leaves bit 32 available as a pending flag.
+        // Even generation leaves bit 32 available as the pending flag.
         Motors((u64::from(self.0 | 1) << 32) | (u64::from(low) << 16) | u64::from(high))
     }
 }
 
-/// What the title turns its pad shakes down by at `strength`; the last one is
-/// its own for "off" (`0x145c90750`).
-fn factor_at(strength: u32) -> f32 {
-    match strength {
-        0 => 1e-5,
-        1..=10 => (strength as f32 * 0.1).powi(2),
-        _ => 1.0,
-    }
-}
-
-/// The slider's [`factor_at`].
-pub(super) fn title_factor() -> f32 {
-    factor_at(STRENGTH.load(Ordering::Acquire))
-}
-
-/// Only the title's settings manager publishes this value. Hardware I/O
-/// stays on the output threads, even when the title stops issuing requests.
+/// Called from `settings::applying` when the title applies its settings block
+/// (in-game "Vibration & Haptics Strength" slider, `0..=10` at `block+0x230`).
+/// Hardware I/O stays on the output threads even if the title stops issuing
+/// new rumble/effect requests.
 pub(crate) fn set_feedback_strength(strength: u32) {
-    if strength <= 10 {
-        STRENGTH.store(strength, Ordering::Release);
-    }
     let previous = Feedback::current();
     let next = previous.with_strength(strength);
     if previous != next {
@@ -82,8 +68,8 @@ pub(crate) fn set_feedback_strength(strength: u32) {
     }
 }
 
-/// Latest motor request. Zero is an empty mailbox, distinct from an
-/// explicit stop. A stale request resolves to a stop at the output device.
+/// Latest motor request for a pad slot. Zero is an empty mailbox, distinct from
+/// an explicit `(0, 0)` stop. Any stale or muted request resolves to `(0, 0)`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Motors(pub(super) u64);
 
@@ -125,11 +111,6 @@ mod tests {
         assert_eq!(muted.with_strength(0), muted);
         assert_eq!(muted.with_strength(11), muted);
         assert_eq!(initial.with_strength(u32::MAX), initial);
-    }
-
-    #[test]
-    fn the_shakes_factor_is_the_titles_own() {
-        assert_eq!([0, 1, 5, 10, u32::MAX].map(|s| (factor_at(s) * 100.0).round()), [0.0, 1.0, 25.0, 100.0, 100.0]);
     }
 
     #[test]

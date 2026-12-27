@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 
 use crate::{DLL_PROCESS_DETACH, LoadedImage};
 
+static BEFORE_DETACH: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Registers the one hook run at process exit before title threads end and images detach.
+pub fn set_before_detach(hook: fn()) {
+    let _ = BEFORE_DETACH.set(hook);
+}
+
 const DLL_THREAD_ATTACH: u32 = 2;
 const DLL_THREAD_DETACH: u32 = 3;
 
@@ -28,14 +35,6 @@ static IMAGES: Mutex<Vec<Mapped>> = Mutex::new(Vec::new());
 
 fn images() -> std::sync::MutexGuard<'static, Vec<Mapped>> {
     IMAGES.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Snapshot the executable's bounds before suspending any thread. Never
-/// block a stall report on a thread holding the image list lock.
-pub(crate) fn title_bounds() -> Option<(usize, usize)> {
-    let images = IMAGES.try_lock().ok()?;
-    let image = &images.iter().find(|m| !m.image.info().is_dll())?.image;
-    Some((image.base(), image.info().size_of_image as usize))
 }
 
 pub(crate) fn mapped(image: &LoadedImage) {
@@ -106,6 +105,9 @@ extern "C" fn detach_all() {
         images = dlls.len() + exes.len(),
         "process exit: ending other threads, detaching title images"
     );
+    if let Some(hook) = BEFORE_DETACH.get() {
+        hook();
+    }
     EXITING.store(true, Ordering::SeqCst);
     // As on Windows, a lock a thread held when it ended stays taken; detach
     // code that waits for one would hang the exit. The watchdog runs before
@@ -135,10 +137,10 @@ extern "C" fn detach_all() {
             id => break id,
         }
     };
-    larp_core::logging::shutdown();
-    // TerminateThread would strand the stderr lock if the pipe is full.
-    let logger = larp_core::logging::worker_thread_id().unwrap_or(0);
-    end_other_threads(&[watchdog, logger]);
+    let keep: Vec<u32> = std::iter::once(watchdog)
+        .chain(larp_core::logging::writer_thread_id())
+        .collect();
+    end_other_threads(&keep);
     for image in dlls.iter().chain(&exes) {
         // SAFETY: attached images are bound. A non-null third argument
         // tells the entry points the process is ending.
@@ -150,12 +152,12 @@ extern "C" fn detach_all() {
             )
         };
     }
+    larp_core::logging::flush(larp_core::logging::FLUSH_LIMIT);
 }
 
 /// Ends this process when the title images do not detach in time. It does
 /// not use the heap or any lock: a thread that ended can hold them.
 fn end_process() {
-    larp_core::logging::shutdown();
     // SAFETY: ends this process, which is exiting anyway.
     unsafe {
         windows_sys::Win32::System::Threading::TerminateProcess(

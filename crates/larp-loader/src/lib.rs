@@ -21,21 +21,24 @@
 //!    point on a thread with the stack size the image asks for; from then
 //!    on, pass every thread start and end on to the attached images.
 
-pub mod callhook;
 mod console_insn;
 mod crash;
-mod frame_batch_take;
+mod detour;
+mod fixup_miss;
+mod hooks;
 mod kind_lookup;
 mod parachute_guard;
-mod script_guard;
-mod script_report;
-mod detour;
-pub mod vehicle_notch;
-mod hooks;
 pub mod prepare;
+mod rea_full;
+mod rea_prof;
+pub mod ps5_rumble;
 mod after;
+pub mod callhook;
 mod relocate;
 mod replay;
+mod script_guard;
+mod script_null;
+mod script_report;
 pub mod resolve;
 mod stacks;
 mod threads;
@@ -43,28 +46,35 @@ mod thunks;
 mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;
+pub mod vehicle_notch;
 mod windows;
 
+pub use console_insn::patches_start;
 pub use crash::{
-    card_wait_from, locate, log_crash, log_crashes_to, note_title_output, print_crash, report_crashes, report_unhandled,
-    report_unhandled_crashes, save_crash, PsoContext, PsoPhase, PsoKind, PsoStage, with_pso_context,
+    locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
 };
-pub use frame_batch_take::enable_frame_batch_take;
-pub use kind_lookup::kind_lookup_guard_unless_off;
-pub use parachute_guard::enable_parachute_guard;
-pub use script_guard::{enable_script_guard, script_guard_notice};
-pub use script_report::report_script_faults;
 pub use after::call_after;
-pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, jump_site, near_data, patch, replace};
+pub use detour::{DetourError, MAX_DISPLACED, baked_entry, call_site, call_stub, detour, jmp_site, near_data, patch, replace};
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use relocate::{MoveError, Moved, function_ends, move_data};
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
-pub use hooks::watchdog_heartbeat;
+pub use fixup_miss::report_fixup_misses;
+pub use kind_lookup::kind_lookup_guard_unless_off;
+pub use parachute_guard::enable_parachute_guard;
+pub use script_guard::{enable_script_guard, script_guard_notice};
+pub use script_null::script_null_unless_off;
+pub use script_report::report_script_faults;
+pub use hooks::{know_watchdog_kills, watchdog_heartbeat, watchdog_quit_flag};
 pub use resolve::{ImportResolver, Provenance, Resolution};
+pub use rea_prof::{ScoreWindowSource, rea_profiler_frame, start_rea_profiler};
 pub use stacks::{dump_stacks, dump_stacks_on_schedule};
-pub use threads::disable_thread_calls;
+pub use threads::{disable_thread_calls, set_before_detach};
 pub use thunks::UnimplementedPolicy;
-pub use tls::{title_tls_block, title_tls_index};
+pub use tls::{
+    Rewrite, before_rewrites, redirect_loads, rewrites_between, title_code_before_tls, title_tls_block,
+    has_nvi_baked_tls_in_pe, has_nvi_direct_tls_in_pe, has_nvi_section, section_has_baked_tls_thunks, should_skip_tls_rewrite,
+    title_tls_index,
+};
 #[cfg(feature = "diagnostics")]
 pub use tls_watch::{TlsWatchCounts, tls_watch_counts};
 pub use windows::{

@@ -43,13 +43,19 @@
 //! nothing else. The counts are atomics, read without a lock of the
 //! layer's by the panel four times a second ([`now`]).
 
-use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
+use std::ffi::{OsStr, c_void};
+use std::fmt;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
+
+#[cfg(feature = "diagnostics")]
+mod xray;
+#[cfg(feature = "diagnostics")]
+pub(crate) use xray::{log_once, top_committed_textures};
 
 /// What memory is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +91,6 @@ pub(crate) enum Pool {
     FrameGen,
     /// The sharpening pass's copy of the upscaled picture (`crate::sharpen`).
     Sharpen,
-    /// Ray Reconstruction's guide textures (`crate::rr`).
-    RayReconstruction,
     /// Upload and staging memory the CPU fills for the card to read.
     Upload,
     /// Memory the card writes for the CPU to read: read-back buffers,
@@ -102,7 +106,7 @@ pub(crate) enum Pool {
 }
 
 /// Every pool, in [`Pool`]'s order.
-pub(crate) const POOLS: [Pool; 14] = [
+pub(crate) const POOLS: [Pool; 13] = [
     Pool::Streamed,
     Pool::Textures,
     Pool::Copies,
@@ -112,7 +116,6 @@ pub(crate) const POOLS: [Pool; 14] = [
     Pool::Bind,
     Pool::FrameGen,
     Pool::Sharpen,
-    Pool::RayReconstruction,
     Pool::Upload,
     Pool::ReadBack,
     Pool::Diagnostics,
@@ -123,22 +126,22 @@ const N: usize = POOLS.len();
 impl Pool {
     /// Its name in the log line and on the panel (20 characters at most).
     pub(crate) fn name(self) -> &'static str {
-        match self {
-            Pool::Streamed => "streamed textures",
-            Pool::Textures => "texture objects",
-            Pool::Copies => "title memory copies",
-            Pool::FedHeap => "fed graphics heap",
-            Pool::Geometry => "geometry pieces",
-            Pool::RayTracing => "ray tracing",
-            Pool::Bind => "bind scratch, tables",
-            Pool::FrameGen => "frame generation",
-            Pool::Sharpen => "sharpening",
-            Pool::RayReconstruction => "ray reconstruction",
-            Pool::Upload => "upload, staging",
-            Pool::ReadBack => "read-backs",
-            Pool::Diagnostics => "diagnostics",
-            Pool::AliasPool => "alias pool, shared",
-        }
+        let (key, fallback) = match self {
+            Pool::Streamed => ("pool.streamed", "streamed textures"),
+            Pool::Textures => ("pool.textures", "texture objects"),
+            Pool::Copies => ("pool.copies", "title memory copies"),
+            Pool::FedHeap => ("pool.fed_heap", "fed graphics heap"),
+            Pool::Geometry => ("pool.geometry", "geometry pieces"),
+            Pool::RayTracing => ("pool.ray_tracing", "ray tracing"),
+            Pool::Bind => ("pool.bind", "bind scratch, tables"),
+            Pool::FrameGen => ("pool.frame_gen", "frame generation"),
+            Pool::Sharpen => ("pool.sharpen", "sharpening"),
+            Pool::Upload => ("pool.upload", "upload, staging"),
+            Pool::ReadBack => ("pool.read_back", "read-backs"),
+            Pool::Diagnostics => ("pool.diagnostics", "diagnostics"),
+            Pool::AliasPool => ("pool.alias_pool", "alias pool, shared"),
+        };
+        larp_core::i18n::lookup(key).unwrap_or(fallback)
     }
 }
 
@@ -165,6 +168,10 @@ pub(crate) fn place_of(heap: &D3D12_HEAP_PROPERTIES) -> Place {
 /// pieces of `crate::heaps`' heaps (not `crate::texheap`'s, read at
 /// [`now`]).
 static BYTES: [[AtomicU64; 2]; N] = [const { [const { AtomicU64::new(0) }; 2] }; N];
+/// Only backing objects, with each tagged committed resource or whole heap
+/// in its own pool. Suballocated pieces update BYTES alone.
+static BACKING: [[AtomicU64; 2]; N] = [const { [const { AtomicU64::new(0) }; 2] }; N];
+
 /// `crate::heaps`' heaps by place, and the bytes of their pieces taken.
 static HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static IN_HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -181,25 +188,41 @@ fn sub(pool: usize, place: usize, bytes: u64) {
 
 /// `resource`, made committed in a heap of `heap`'s properties, is counted
 /// into `pool` until the host destroys it.
+#[cfg_attr(feature = "diagnostics", track_caller)]
 pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3D12Resource) {
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { resource.GetDesc() };
-    let bytes = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+    let bytes = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
+        && !desc.Flags.contains(crate::capabilities::USE_TIGHT_ALIGNMENT)
+    {
         desc.Width.next_multiple_of(64 << 10)
     } else {
         let Some(host) = crate::host::host() else { return };
         // SAFETY: a plain query on a live device.
         unsafe { host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes }
     };
-    tag(resource, pool, place_of(heap), bytes);
+    tag(
+        resource, pool, place_of(heap), bytes,
+        #[cfg(feature = "diagnostics")]
+        xray::Registration::new(pool, resource.as_raw() as usize, bytes, &desc),
+    );
 }
 
 /// `heap`, made for `pool` and used whole by it, is counted into it until
 /// the host destroys it.
 pub(crate) fn heap(pool: Pool, heap: &ID3D12Heap) {
-    // SAFETY: a plain query of a live heap.
+    try_heap(pool, heap);
+}
+
+/// [`heap`], saying whether the heap took the tag that counts it; a heap that
+/// refused it is not counted.
+pub(crate) fn try_heap(pool: Pool, heap: &ID3D12Heap) -> bool {
     let desc = unsafe { heap.GetDesc() };
-    tag(heap, pool, place_of(&desc.Properties), desc.SizeInBytes);
+    tag(
+        heap, pool, place_of(&desc.Properties), desc.SizeInBytes,
+        #[cfg(feature = "diagnostics")]
+        None,
+    )
 }
 
 /// A heap of `crate::heaps`' of `bytes` was made at `place`;
@@ -226,128 +249,23 @@ pub(crate) fn piece_back(pool: Pool, place: Place, bytes: u64) {
     IN_HEAPS[place as usize].fetch_sub(bytes, Ordering::Relaxed);
 }
 
-/// Non-owning identities only. A retired layout can disappear minutes
-/// before the final placed resource releases its heap. Never call into the
-/// driver or acquire another lock while holding this table.
-#[derive(Default)]
-struct AliasHeap {
-    heap: usize,
-    tag: usize,
-    bytes: u64,
-    retired: Option<Instant>,
-    layout: u64,
-    candidates: std::collections::HashSet<usize>,
-    inspected: bool,
-}
-
-static ALIASES: Mutex<Vec<AliasHeap>> = Mutex::new(Vec::new());
-
-pub(crate) fn note_alias(resource: &ID3D12Resource, heap: &ID3D12Heap) {
-    let mut aliases = ALIASES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(a) = aliases.iter_mut().find(|a| a.heap == heap.as_raw() as usize)
-        && !a.inspected && a.candidates.len() < 4096
-    {
-        a.candidates.insert(resource.as_raw() as usize);
-    }
-}
-
-pub(crate) fn alias_layout_gone(layout: u64, heaps: &[ID3D12Heap]) {
-    if heaps.is_empty() {
-        return;
-    }
-    let now = Instant::now();
-    let mut aliases = ALIASES.lock().unwrap_or_else(|e| e.into_inner());
-    for a in aliases.iter_mut() {
-        if heaps.iter().any(|h| h.as_raw() as usize == a.heap) {
-            a.layout = layout;
-            a.retired = Some(now);
-        }
-    }
-}
-
-impl AliasHeap {
-    fn inspect_once(&mut self, now: Instant) -> bool {
-        let Some(at) = self.retired else { return false };
-        if self.inspected || now.saturating_duration_since(at).as_secs() < 10 {
-            return false;
-        }
-        self.inspected = true;
-        true
-    }
-}
-
-// Walk slots off the submission thread, once per heap that actually
-// outlives its layout. Never hold the tag table during a slot or COM query.
-fn inspect_retired() {
-    let Ok(mut aliases) = ALIASES.try_lock() else { return };
-    let now = Instant::now();
-    let mut pending = Vec::new();
-    for a in aliases.iter_mut() {
-        if a.inspect_once(now) {
-            pending.push((a.layout, a.heap, a.bytes, std::mem::take(&mut a.candidates)));
-        }
-    }
-    drop(aliases);
-    if pending.is_empty() {
-        return;
-    }
-    let result = std::thread::Builder::new().name("alias-holders".into()).spawn(move || {
-        for (layout, heap, bytes, candidates) in pending {
-            let holders = crate::descriptor::alias_holders(heap, &candidates);
-            let staged = crate::descriptor::stage::alias_waiters(heap, &candidates);
-            // Reject results for an old pointer reused by another layout.
-            let live = ALIASES.lock().unwrap_or_else(|e| e.into_inner()).iter()
-                .any(|a| a.layout == layout && a.heap == heap);
-            if live {
-                tracing::info!(
-                    layout, heap_mb = bytes >> 20, candidates = candidates.len(),
-                    late_objects = ?crate::poolheap::late_objects(layout),
-                    fallbacks = ?crate::poolheap::fallback_counts(),
-                    slot_order = "expired,live,address,dynamic,unpublished",
-                    slots = ?holders.counts, first_heap_slot = ?holders.examples, busy = holders.busy,
-                    staged_waiting_oldest_age_lists_scanned_hits = ?staged,
-                    "alias heap still held ten seconds after layout retirement"
-                );
-                crate::poolheap::revisit_expired(holders.expired);
-            }
-        }
-    });
-    if let Err(error) = result {
-        tracing::warn!(%error, "alias heap holder inspection unavailable");
-    }
-}
-
-/// MiB held for less than 10 s, 10 to 60 s, and at least one minute.
-/// Round once per bucket so small objects contribute to the total.
-pub(crate) fn held_mb(now: Instant, holds: impl Iterator<Item = (Instant, u64)>) -> [u64; 3] {
-    let mut buckets = [0u64; 3];
-    for (since, bytes) in holds {
-        let index = match now.saturating_duration_since(since).as_secs() {
-            0..10 => 0,
-            10..60 => 1,
-            _ => 2,
-        };
-        buckets[index] = buckets[index].saturating_add(bytes);
-    }
-    buckets.map(|b| b >> 20)
-}
-
-fn retired_alias_mb(now: Instant, aliases: &[AliasHeap]) -> [u64; 3] {
-    held_mb(now, aliases.iter().filter_map(|a| Some((a.retired?, a.bytes))))
-}
-
-/// Counts `bytes` at `place` into `pool` until the host destroys `object`.
-fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
-    let tag = Box::into_raw(Box::new(Tag { methods: &METHODS, refs: AtomicU32::new(1), pool, place, bytes }));
-    if pool == Pool::AliasPool {
-        let entry = AliasHeap { heap: object.as_raw() as usize, tag: tag as usize, bytes, ..Default::default() };
-        ALIASES.lock().unwrap_or_else(|e| e.into_inner()).push(entry);
-    }
+/// Counts `bytes` at `place` into `pool` until the host destroys `object`;
+/// false when the object refused the tag and is not counted.
+fn tag(
+    object: &ID3D12Object, pool: Pool, place: Place, bytes: u64,
+    #[cfg(feature = "diagnostics")] registration: Option<xray::Registration>,
+) -> bool {
+    let tag = Box::into_raw(Box::new(Tag {
+        methods: &METHODS, refs: AtomicU32::new(1), pool, place, bytes,
+        #[cfg(feature = "diagnostics")]
+        _registration: registration,
+    }));
     // SAFETY: a COM object of ours, its first field its method table; the
     // `IUnknown` made here owns the reference it was made with.
     let unknown = unsafe { IUnknown::from_raw(tag.cast()) };
     // Counted first: the host may release the tag at once on a refusal.
     add(pool, place, bytes);
+    BACKING[pool as usize][place as usize].fetch_add(bytes, Ordering::Relaxed);
     // SAFETY: a plain call on a live object; the host takes a reference of
     // its own and releases it when it destroys the object.
     if let Err(e) = unsafe { object.SetPrivateDataInterface(&KEY, &unknown) } {
@@ -355,7 +273,9 @@ fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
         if UNTAGGED.fetch_add(1, Ordering::Relaxed) == 0 {
             tracing::warn!(error = %e, pool = pool.name(), bytes, "memory account: a host object takes no private data and is not counted (said once; counted)");
         }
+        return false;
     }
+    true
 }
 
 /// A counted object's pool, place and bytes: private data of the object, a
@@ -368,6 +288,8 @@ struct Tag {
     pool: Pool,
     place: Place,
     bytes: u64,
+    #[cfg(feature = "diagnostics")]
+    _registration: Option<xray::Registration>,
 }
 
 #[repr(C)]
@@ -410,13 +332,17 @@ impl Tag {
         if left == 0 {
             // SAFETY: the last reference: made by `Box::into_raw` in `tag`.
             let tag = unsafe { Box::from_raw(this.cast::<Tag>()) };
-            if tag.pool == Pool::AliasPool {
-                ALIASES.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| a.tag != this as usize);
-            }
             sub(tag.pool as usize, tag.place as usize, tag.bytes);
+            BACKING[tag.pool as usize][tag.place as usize].fetch_sub(tag.bytes, Ordering::Relaxed);
         }
         left
     }
+}
+
+/// Unique physical allocation tags, including idle heaps and resources
+/// retained solely by descriptors. Unlike Pool usage, excludes heap pieces.
+pub(crate) fn copies_backing() -> [u64; 2] {
+    BACKING[Pool::Copies as usize].each_ref().map(|n| n.load(Ordering::Relaxed))
 }
 
 /// The account as it stands.
@@ -444,33 +370,230 @@ impl Account {
     }
 }
 
-fn free_in_heaps(place: usize) -> u64 {
-    HEAPS[place].load(Ordering::Relaxed).saturating_sub(IN_HEAPS[place].load(Ordering::Relaxed))
-}
-
-/// What the layer took of the PC's memory, and of it the free space of its
-/// heaps: atomics only, where [`now`] can ask the driver for the budget.
-pub(crate) fn pc() -> (u64, u64) {
-    let place = Place::Pc as usize;
-    let free = free_in_heaps(place);
-    (BYTES.iter().map(|pool| pool[place].load(Ordering::Relaxed)).sum::<u64>() + free, free)
-}
-
 /// Reads the account: atomics, and D3D12 Memory Allocator's own counts
 /// (`crate::texheap::bytes`, under the allocator's budget lock, which it
 /// writes only when it asks the system for the budget; no lock of the
 /// layer's).
 pub(crate) fn now() -> Account {
-    let mut pools = [[0u64; 2]; N];
-    for (p, bytes) in pools.iter_mut().zip(&BYTES) {
-        *p = [0, 1].map(|i| bytes[i].load(Ordering::Relaxed));
-    }
-    let mut free = [free_in_heaps(0), free_in_heaps(1)];
+    let mut pools = read_pools(&BYTES);
+    let free_of = |i: usize| HEAPS[i].load(Ordering::Relaxed).saturating_sub(IN_HEAPS[i].load(Ordering::Relaxed));
+    let mut free = [free_of(0), free_of(1)];
     let [heaps, taken] = crate::texheap::bytes().unwrap_or_default();
     let streamed_free = heaps.saturating_sub(taken);
     pools[Pool::Streamed as usize][Place::Card as usize] += taken;
     free[Place::Card as usize] += streamed_free;
     Account { pools, free, streamed_free }
+}
+
+fn read_pools(pools: &[[AtomicU64; 2]; N]) -> [[u64; 2]; N] {
+    pools.each_ref().map(|pool| pool.each_ref().map(|bytes| bytes.load(Ordering::Relaxed)))
+}
+
+fn telemetry_flag(value: Option<&OsStr>) -> bool {
+    !matches!(
+        larp_core::switch::word_in("LARP_VRAM_TELEMETRY", value, &["0", "off", "false", "no", "1", "on", "true", "yes"]),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+pub(crate) fn telemetry_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| telemetry_flag(std::env::var_os("LARP_VRAM_TELEMETRY").as_deref()))
+}
+
+const MINUTE_MS: u64 = 60_000;
+
+pub(crate) fn claim_minute(last: &AtomicU64, now: u64) -> bool {
+    let previous = last.load(Ordering::Relaxed);
+    now.saturating_sub(previous) >= MINUTE_MS
+        && last.compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+}
+
+/// A signed difference in bytes. Committed backing can be nonresident.
+pub(crate) fn signed_bytes(after: u64, before: u64) -> i64 {
+    (i128::from(after) - i128::from(before)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+#[derive(Default)]
+struct Physical {
+    tagged: [[u64; 2]; N],
+    /// General and small-buffer parent heaps, including sparse tile backing.
+    parents: [u64; 2],
+    /// Texture allocator blocks and single-texture allocations.
+    texture_backing: u64,
+}
+
+impl Physical {
+    fn segments(&self, uma: bool) -> [u64; 2] {
+        let [card, pc] = [0, 1].map(|place| {
+            self.parents[place] + self.tagged.iter().map(|pool| pool[place]).sum::<u64>()
+        });
+        let card = card + self.texture_backing;
+        if uma { [card + pc, 0] } else { [card, pc] }
+    }
+}
+
+#[derive(Default)]
+struct MinuteSummary {
+    elapsed_ms: u64,
+    dxgi: [Option<[u64; 4]>; 2],
+    uma: bool,
+    physical: Physical,
+    used: [[u64; 2]; N],
+    aliases: crate::poolheap::VramSnapshot,
+    texheap: crate::texheap::VramSnapshot,
+    mips: crate::mips::VramSnapshot,
+    pieces: crate::pieces::VramSnapshot,
+    heaps: crate::heaps::VramSnapshot,
+    rt: crate::rt::VramSnapshot,
+    placed_textures: (u64, u64),
+    pager: crate::pager::VramSnapshot,
+    pc_records: crate::pc_bindless::records::VramSnapshot,
+    calm: crate::cardmem::trim::calm::Summary,
+    untagged: u64,
+}
+
+impl MinuteSummary {
+    fn read(elapsed_ms: u64, dxgi: [Option<[u64; 4]>; 2], uma: bool) -> Self {
+        // Only owned counters cross these calls. In particular, MIPS is
+        // released before sampling the texture allocator or any other lock.
+        let mips = crate::mips::vram_snapshot();
+        let texheap = crate::texheap::vram_snapshot();
+        let aliases = crate::poolheap::vram_snapshot();
+        let pieces = crate::pieces::vram_snapshot();
+        let heaps = crate::heaps::vram_snapshot();
+        let rt = crate::rt::vram_snapshot();
+        let placed_textures = crate::resource::placed_texture_vram_snapshot();
+        let pager = crate::pager::vram_snapshot();
+        let pc_records = crate::pc_bindless::records::vram_snapshot();
+        let physical = Physical {
+            tagged: read_pools(&BACKING),
+            parents: HEAPS.each_ref().map(|bytes| bytes.load(Ordering::Relaxed)),
+            texture_backing: texheap.backing_bytes,
+        };
+        let mut used = read_pools(&BYTES);
+        used[Pool::Streamed as usize][Place::Card as usize] += texheap.taken;
+        let untagged = UNTAGGED.load(Ordering::Relaxed);
+        let calm = crate::cardmem::trim::calm::summary();
+        Self { elapsed_ms, dxgi, uma, physical, used, aliases, texheap, mips, pieces, heaps, rt, placed_textures, pager, pc_records, calm, untagged }
+    }
+}
+
+pub(crate) fn rt_reset_memory(reset: u64, phase: &str) {
+    let host = crate::host::made_host();
+    let dxgi = host.map(crate::host::Host::video_memory_segments);
+    let parents = HEAPS.each_ref().map(|bytes| bytes.load(Ordering::Relaxed));
+    let allocated = IN_HEAPS.each_ref().map(|bytes| bytes.load(Ordering::Relaxed));
+    let account = now();
+    let rt_gpu_bytes = account.pools[Pool::RayTracing as usize][Place::Card as usize];
+    let placed = crate::resource::placed_texture_vram_snapshot();
+    let (indirect_ring, half_ao_ring) = crate::pt::reset_memory();
+    tracing::info!(
+        reset, phase, private_bytes = crate::host::private_bytes(), ?dxgi,
+        card_bytes = account.total(Place::Card), host_bytes = account.total(Place::Pc),
+        ?parents, ?allocated, ?placed, rt_gpu_bytes, ?indirect_ring, ?half_ao_ring,
+        host_retirements = crate::host::retired_waiting(), "RT reset host and AO memory"
+    );
+}
+
+pub(crate) fn mib(bytes: u64) -> f64 {
+    bytes as f64 / (1 << 20) as f64
+}
+
+pub(crate) fn signed_mib(bytes: i64) -> f64 {
+    bytes as f64 / (1 << 20) as f64
+}
+
+/// Stable pool names in Pool order, independent of the UI language.
+pub(crate) const TELEMETRY_POOLS: [&str; N] = [
+    "streamed", "textures", "copies", "fed_heap", "geometry", "rt", "bind", "frame_gen",
+    "sharpen", "upload", "read_back", "diagnostics", "alias_pool",
+];
+
+impl fmt::Display for MinuteSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "elapsed_ms={} uma={}", self.elapsed_ms, self.uma)?;
+        let accounted = self.physical.segments(self.uma);
+        for (i, segment) in ["local", "nonlocal"].into_iter().enumerate() {
+            let residual = if i == 0 { "driver_sdk_residual" } else { "nonlocal_residual" };
+            write!(f, " {segment}_accounted_mib={:.3}", mib(accounted[i]))?;
+            if let Some([budget, usage, _, _]) = self.dxgi[i] {
+                write!(
+                    f, " {segment}_usage_mib={:.3} {segment}_budget_mib={:.3} {residual}_mib={:.3}",
+                    mib(usage), mib(budget), signed_mib(signed_bytes(usage, accounted[i])),
+                )?;
+            } else {
+                write!(f, " {segment}_usage_mib=na {segment}_budget_mib=na {residual}_mib=na")?;
+            }
+        }
+        write!(
+            f, " card_parent_mib={:.3} pc_parent_mib={:.3} untagged={}",
+            mib(self.physical.parents[0]), mib(self.physical.parents[1]), self.untagged,
+        )?;
+        for (i, pool) in TELEMETRY_POOLS.iter().enumerate() {
+            let [card_used, pc_used] = self.used[i].map(mib);
+            let [card_tagged, pc_tagged] = self.physical.tagged[i].map(mib);
+            write!(f, " {pool}_used_mib={card_used:.3}/{pc_used:.3} {pool}_tagged_mib={card_tagged:.3}/{pc_tagged:.3}")?;
+        }
+        let alias = &self.aliases;
+        write!(
+            f, " alias_layout_own_mib={:.3} alias_active_heaps={} alias_active_mib={:.3} alias_replaced_heaps={} \
+                alias_replaced_mib={:.3} alias_tiled={} alias_placed={} alias_own_fallbacks={}",
+            mib(alias.own_bytes), alias.active_heaps, mib(alias.active_bytes), alias.replaced_heaps,
+            mib(alias.replaced_bytes), alias.tiled, alias.placed, alias.own_fallbacks,
+        )?;
+        for (reason, [copies, bytes]) in crate::poolheap::EXEMPT_REASONS.into_iter().zip(alias.exempt) {
+            write!(f, " alias_exempt_{reason}={copies} alias_exempt_{reason}_mib={:.3}", mib(bytes))?;
+        }
+        write!(f, " alias_rr_pt_shared={} alias_rr_pt_resets={}", alias.rr_pt_shared, alias.rr_pt_resets)?;
+        write!(f, " {} {}", self.pc_records, self.calm)?;
+        let (texheap, mips, pieces) = (&self.texheap, &self.mips, &self.pieces);
+        write!(
+            f, " texheap_blocks={} texheap_pool_mib={:.3} texheap_backing_mib={:.3} texheap_taken_mib={:.3} texheap_empty={} \
+                texheap_oldest_empty_ms={} mips_kept_mib={:.3} mips_shown_mib={:.3} mips_going_mib={:.3} \
+                whole_256m_total={} whole_256m_empty={} reserved_units={}",
+            texheap.blocks, mib(texheap.pooled_bytes), mib(texheap.backing_bytes), mib(texheap.taken), texheap.empty,
+            texheap.oldest_empty_ms, mib(mips.kept), mib(mips.shown), mib(mips.going),
+            pieces.whole_256m_total, pieces.whole_256m_empty, pieces.reserved_units,
+        )?;
+        for (side, heaps) in [("card", &self.heaps.card), ("pc", &self.heaps.pc)] {
+            write!(
+                f, " {side}_heaps_live={} {side}_heaps_live_mib={:.3} {side}_heaps_empty={} \
+                {side}_heaps_empty_mib={:.3} {side}_heaps_lost_pieces={}",
+                heaps.live, mib(heaps.live_bytes), heaps.empty, mib(heaps.empty_bytes), heaps.lost_pieces,
+            )?;
+        }
+        let rt = &self.rt;
+        let ratio = if rt.slab_bytes == 0 { 0.0 } else { rt.leased_bytes as f64 / rt.slab_bytes as f64 };
+        write!(
+            f, " rt_slab_bytes={} rt_leased_bytes={} rt_ratio={ratio:.4} rt_oversize_spares={} \
+                rt_static_trace_refusals={} rt_unflagged_compacts={} placed_textures={} placed_texture_bytes={}",
+            rt.slab_bytes, rt.leased_bytes, rt.oversize_spares, rt.static_trace_refusals, rt.unflagged_compacts,
+            self.placed_textures.0, self.placed_textures.1,
+        )?;
+        if let Some((used, budget)) = self.pager.stream {
+            write!(f, " stream_used_mib={:.3} stream_budget_mib={:.3}", mib(used), mib(budget))?;
+        } else {
+            f.write_str(" stream_used_mib=na stream_budget_mib=na")?;
+        }
+        write!(f, " pager_refusals={} lower_caps=", self.pager.refusals)?;
+        match self.pager.lower_caps {
+            Some(count) => write!(f, "{count}"),
+            None => f.write_str("na"),
+        }
+    }
+}
+
+/// Called after the minute gate has been claimed, before the submission lock.
+#[inline(never)]
+pub(crate) fn minute(host: &crate::host::Host, now: u64) {
+    // The physical segment map follows the actual device, independent of the runtime's policy override.
+    // SAFETY: a plain property query on node 0 of the live device.
+    let uma = unsafe { host.device.GetCustomHeapProperties(0, D3D12_HEAP_TYPE_DEFAULT) }.MemoryPoolPreference
+        == D3D12_MEMORY_POOL_L0;
+    let dxgi = host.video_memory_segments();
+    let summary = MinuteSummary::read(now, dxgi, uma);
+    tracing::info!(target: "vram_telemetry", "vram_minute_summary {summary}");
 }
 
 /// The title's write-combined heap's allocator object, 0 until named
@@ -499,15 +622,30 @@ fn title_wc_heap_use() -> Option<[u64; 3]> {
     Some([88, 48, 128].map(|at| unsafe { ((allocator + at) as *const u64).read_volatile() }))
 }
 
+/// Per-pool MiB on the 60-second memory line. Use fractional MiB so small
+/// pools are visible alongside the larger ones.
+pub(crate) fn summary_line() -> String {
+    let account = now();
+    let mib = |bytes| bytes as f64 / (1 << 20) as f64;
+    let breakdown = |place: Place| {
+        account.largest(place).into_iter()
+            .map(|(pool, bytes)| format!("{}={:.2}", pool.name(), mib(bytes)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "PC {:.2} MiB (free {:.2}; {}), card {:.2} MiB (free {:.2}; {})",
+        mib(account.total(Place::Pc)),
+        mib(account.free[Place::Pc as usize]),
+        breakdown(Place::Pc),
+        mib(account.total(Place::Card)),
+        mib(account.free[Place::Card as usize]),
+        breakdown(Place::Card),
+    )
+}
+
 /// How often the line is written.
 const EVERY: Duration = Duration::from_secs(30);
-/// How often the line is written when `LARP_MEM_LOG=1` is set in release builds.
-const EVERY_MEM_LOG: Duration = Duration::from_secs(10);
-
-fn mem_log_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_MEM_LOG").as_deref() == Ok("1"))
-}
 
 /// When the line was last written, in milliseconds from [`START`]; whether
 /// the card's use was above its budget at the last look.
@@ -515,88 +653,28 @@ static START: OnceLock<Instant> = OnceLock::new();
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 static OVER: AtomicBool = AtomicBool::new(false);
 
-const SNAPSHOT_MS: u64 = 120_000;
-static LAST_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
-
-fn snapshot_due(last: &AtomicU64, now: u64) -> bool {
-    let previous = last.load(Ordering::Relaxed);
-    now.saturating_sub(previous) >= SNAPSHOT_MS
-        && last.compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-}
-
-/// Only at a pressure transition or from the seconds timer. A busy table
-/// reports None. These subsets overlap their pools and must not be added.
-pub(crate) fn snapshot() -> String {
-    LAST_SNAPSHOT.fetch_max(crate::host::now_ms(), Ordering::Relaxed);
-    let instant = Instant::now();
-    let groups = crate::host::host().and_then(|h| h.video_memory_groups());
-    let card = groups.map(|[own, _]| crate::cardmem::Figures {
-        system: own[0], budget: crate::cardmem::effective_budget(own[0]), used: own[1],
-    });
-    let account = now();
-    let pools = POOLS.map(|pool| {
-        let [local, pc] = account.pools[pool as usize];
-        format!("{pool:?}={}/{}", local >> 20, pc >> 20)
-    }).join(" ");
-    let aliases = ALIASES.try_lock().ok().map(|a| retired_alias_mb(instant, &a));
-    let evicted = crate::resource::evicted_mb(instant);
-    let waiting = crate::poolheap::waiting_counts();
-    let inputs = crate::dlssfg::input_counts();
-    let fallbacks = crate::poolheap::fallback_counts();
-    let copies = crate::cardmem::copy_admission_mb();
-    let [_, paging_refused, _, _] = crate::residency::async_counts();
-    let (started, finished) = crate::host::submissions();
-    format!(
-        "local_mb={:?} effective_budget_mb={:?} target_mb={:?} shared_mb={:?} shared_budget_mb={:?} \
-         pools_mb(local/pc)=[{pools}] free_mb(local/pc)={:?} age_s=[0-10,10-60,60+] \
-         retired_alias_mb={aliases:?} evicted_copy_mb={evicted:?} layouts/late_objects/reset_keys/loose_keys={waiting:?} \
-         alias_busy/late/unlike/refused/no_heap/more_tiles={fallbacks:?} copies_used/cap/room_mb={copies:?} \
-         fg_pairs(idle/in_use)={inputs:?} in_flight={} paging_refused_total={paging_refused}",
-        card.map(|f| f.used >> 20), card.map(|f| f.budget >> 20), card.map(|f| f.target() >> 20),
-        groups.map(|[_, shared]| shared[1] >> 20), groups.map(|[_, shared]| shared[0] >> 20),
-        account.free.map(|b| b >> 20), started.saturating_sub(finished),
-    )
-}
-
 /// Once a second (the frame line's): writes the account's line every
 /// [`EVERY`], and at once when the card's use first passes its budget.
+#[inline(never)]
 pub(crate) fn second() {
-    inspect_retired();
-    if snapshot_due(&LAST_SNAPSHOT, crate::host::now_ms())
-        && let Some((budget_total, space_total, used, budget)) = crate::pager::pressure_sample()
-    {
-        tracing::info!(
-            level = crate::cardmem::pressure_level(),
-            pool_mb = used >> 20,
-            pool_budget_mb = budget >> 20,
-            budget_refused_total = budget_total,
-            space_refused_total = space_total,
-            memory = %snapshot(),
-            "streaming memory"
-        );
-    }
-    let force_info = mem_log_enabled();
-    if !force_info && !tracing::enabled!(tracing::Level::DEBUG) {
-        return;
-    }
+    if !tracing::enabled!(tracing::Level::DEBUG) { return; }
     let start = *START.get_or_init(Instant::now);
     let now = start.elapsed().as_millis() as u64;
     let groups = crate::host::host().and_then(|h| h.video_memory_groups());
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let was_over = OVER.swap(over, Ordering::Relaxed);
     let passed = over && !was_over;
-    let every = if force_info { EVERY_MEM_LOG } else { EVERY };
-    if !passed && now < WRITTEN.load(Ordering::Relaxed) + every.as_millis() as u64 {
+    if !passed && now < WRITTEN.load(Ordering::Relaxed) + EVERY.as_millis() as u64 {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
-    line(groups, passed, force_info);
+    line(groups, passed);
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under
 /// the mip handles' lock (`crate::mips::kept_bytes`): once a line, not by
 /// the panel.
-fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, as_info: bool) {
+fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
     let mb = |b: u64| b >> 20;
     let a = now();
     let kept = crate::mips::kept_bytes();
@@ -629,7 +707,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, as_info: bool) {
             )
         },
     );
-    let msg = format!(
+    tracing::debug!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
          streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
         if passed { ", as the card's use passes its budget" } else { "" },
@@ -666,52 +744,242 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, as_info: bool) {
         },
         crate::cardmem::line(&a, kept)
     );
-    if as_info {
-        tracing::info!("{msg}");
-    } else {
-        tracing::debug!("{msg}");
-    }
 }
 
 #[cfg(test)]
-mod snapshot_tests {
+mod telemetry_tests {
     use super::*;
 
-    #[test]
-    fn inspect_only_once_after_ten_seconds_of_retirement() {
-        let mut a = AliasHeap::default();
-        let now = Instant::now();
-        assert!(!a.inspect_once(now));
-        a.retired = Some(now);
-        assert!(!a.inspect_once(now + Duration::from_millis(9999)));
-        assert!(a.inspect_once(now + Duration::from_secs(10)));
-        assert!(!a.inspect_once(now + Duration::from_secs(20)));
-    }
+    const MIB: u64 = 1 << 20;
 
     #[test]
-    fn a_pressure_change_postpones_the_next_periodic_snapshot() {
-        let last = AtomicU64::new(0);
-        assert!(!snapshot_due(&last, SNAPSHOT_MS - 1));
-        assert!(snapshot_due(&last, SNAPSHOT_MS));
-        assert!(!snapshot_due(&last, SNAPSHOT_MS));
-        last.fetch_max(SNAPSHOT_MS + 10, Ordering::Relaxed);
-        assert!(!snapshot_due(&last, 2 * SNAPSHOT_MS));
-        assert!(snapshot_due(&last, 2 * SNAPSHOT_MS + 10));
-    }
-
-    #[test]
-    fn only_retired_live_heaps_count_and_small_holds_round_together() {
-        let start = Instant::now();
-        let now = start + Duration::from_secs(60);
-        let mut heaps = vec![AliasHeap { heap: 1, tag: 1, bytes: 8 << 20, ..Default::default() }];
-        for (tag, age) in [0, 9, 10, 59, 60].into_iter().enumerate() {
-            heaps.push(AliasHeap {
-                heap: tag + 2, tag: tag + 2, bytes: if age == 60 { 2 << 20 } else { 1 << 19 },
-                retired: Some(now - Duration::from_secs(age)), ..Default::default()
-            });
+    fn telemetry_defaults_on_and_accepts_off_words() {
+        for value in ["0", "off", "false", "no", " OFF "] {
+            assert!(!telemetry_flag(Some(OsStr::new(value))), "{value}");
         }
-        assert_eq!(retired_alias_mb(now, &heaps), [1, 1, 2]);
-        heaps.pop();
-        assert_eq!(retired_alias_mb(now, &heaps), [1, 1, 0]);
+        assert!(telemetry_flag(None));
+        for value in ["1", "on", "true", "yes"] {
+            assert!(telemetry_flag(Some(OsStr::new(value))), "{value}");
+        }
     }
+
+    #[test]
+    fn signed_residual_counts_only_physical_backing() {
+        let mut sample = MinuteSummary {
+            dxgi: [Some([512 * MIB, 100 * MIB, 0, 0]), Some([512 * MIB, 100 * MIB, 0, 0])],
+            ..MinuteSummary::default()
+        };
+        sample.physical.parents = [80 * MIB, 64 * MIB];
+        sample.physical.texture_backing = 32 * MIB;
+        sample.physical.tagged[Pool::Bind as usize] = [4 * MIB, 0];
+        sample.physical.tagged[Pool::Copies as usize] = [0, 8 * MIB];
+        // The 60 MiB of placed bind buffers already sit in the 80 MiB parent heaps.
+        sample.used[Pool::Bind as usize] = [64 * MIB, 0];
+        sample.used[Pool::Streamed as usize] = [16 * MIB, 0];
+        sample.placed_textures = (4, 16 * MIB);
+        assert_eq!(sample.physical.segments(false), [116 * MIB, 72 * MIB]);
+        assert_eq!(sample.physical.segments(true), [188 * MIB, 0]);
+        assert_eq!(signed_bytes(100 * MIB, 116 * MIB), -16 * MIB as i64);
+        let line = sample.to_string();
+        assert!(line.contains("driver_sdk_residual_mib=-16.000"));
+        assert!(line.contains("nonlocal_residual_mib=28.000"));
+        assert!(line.contains("bind_used_mib=64.000/0.000 bind_tagged_mib=4.000/0.000"));
+    }
+
+    #[test]
+    fn minute_claims_are_throttled_and_only_one_caller_wins() {
+        let last = AtomicU64::new(0);
+        assert!(!claim_minute(&last, 59_999));
+        let start = std::sync::Barrier::new(5);
+        std::thread::scope(|scope| {
+            let start = &start;
+            let last = &last;
+            let threads = (0..4).map(|_| scope.spawn(move || {
+                start.wait();
+                claim_minute(last, 60_000)
+            })).collect::<Vec<_>>();
+            start.wait();
+            assert_eq!(threads.into_iter().map(|t| usize::from(t.join().unwrap())).sum::<usize>(), 1);
+        });
+        assert!(!claim_minute(&last, 59_999));
+        assert!(!claim_minute(&last, 119_999));
+        assert!(claim_minute(&last, 120_000));
+        assert!(!claim_minute(&last, 120_000));
+        assert!(claim_minute(&last, 256_000));
+        assert!(!claim_minute(&last, 300_000));
+    }
+
+    #[test]
+    fn snapshot_skips_look_and_formatting_skips_mips() {
+        // Other tests may drive the normal trim path, which can take MIPS and then LOOK.
+        const CHILD: &str = "LARP_TEST_VRAM_SNAPSHOT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = concat!(module_path!(), "::snapshot_skips_look_and_formatting_skips_mips")
+                .split_once("::").unwrap().1;
+            let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args(["--exact", name, "--test-threads=1"])
+                .env(CHILD, "1")
+                .status()
+                .expect("VRAM snapshot test child");
+            assert!(status.success(), "VRAM snapshot test child failed: {status}");
+            return;
+        }
+        assert_eq!(crate::mips::kept_bytes(), 0);
+        let snapshot = crate::cardmem::hold_look_for_test(|| {
+            let (ready, snapshot) = std::sync::mpsc::channel();
+            std::thread::spawn(move || ready.send(MinuteSummary::read(60_000, [None; 2], false)).unwrap());
+            snapshot.recv_timeout(Duration::from_secs(5)).expect("minute snapshot took LOOK")
+        });
+        crate::mips::hold_telemetry_lock_for_test(|| {
+            let (ready, line) = std::sync::mpsc::channel();
+            std::thread::spawn(move || ready.send(snapshot.to_string()).unwrap());
+            let line = line.recv_timeout(Duration::from_secs(5)).expect("minute formatting took MIPS");
+            assert!(line.starts_with("elapsed_ms=60000"));
+            assert!(!line.contains("  "));
+            assert!(line.contains("local_usage_mib=na"));
+            assert!(line.contains("texheap_oldest_empty_ms="));
+            assert!(line.contains("rt_unflagged_compacts="));
+            assert!(line.contains(" pc_records_live_mib=0.000 pc_records_peak_mib=0.000 pc_records_cap_mib=0.000 pc_records_refused=0 "));
+        });
+    }
+}
+
+/// Compact VRAM health numbers for `summary.txt` auto-anomaly checks.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct VramHealth {
+    pub(crate) local_usage_mib: Option<f64>,
+    pub(crate) local_budget_mib: Option<f64>,
+    pub(crate) nonlocal_usage_mib: Option<f64>,
+}
+
+fn live_minute_summary() -> MinuteSummary {
+    let elapsed_ms = START.get().map_or(0, |s| s.elapsed().as_millis() as u64);
+    if let Some(host) = crate::host::host() {
+        // SAFETY: read-only D3D12 custom heap property query.
+        let uma = unsafe { host.device.GetCustomHeapProperties(0, D3D12_HEAP_TYPE_DEFAULT) }.MemoryPoolPreference
+            == D3D12_MEMORY_POOL_L0;
+        let dxgi = host.video_memory_segments();
+        MinuteSummary::read(elapsed_ms, dxgi, uma)
+    } else {
+        MinuteSummary::read(elapsed_ms, [None; 2], false)
+    }
+}
+
+pub(crate) fn health_snapshot() -> VramHealth {
+    let s = live_minute_summary();
+    let accounted = s.physical.segments(s.uma);
+    let _ = accounted;
+    let (local_usage_mib, local_budget_mib) = match s.dxgi[0] {
+        Some([budget, usage, _, _]) => (Some(mib(usage)), Some(mib(budget))),
+        None => (None, None),
+    };
+    let nonlocal_usage_mib = s.dxgi[1].map(|[_, usage, _, _]| mib(usage));
+    VramHealth { local_usage_mib, local_budget_mib, nonlocal_usage_mib }
+}
+
+/// Full 13-pool `MinuteSummary` + driving telemetry + pass-break totals as JSON for `state/vram_snapshot.json`.
+pub(crate) fn snapshot_json(driving_json: &str, pass_breaks_json: &str) -> String {
+    use std::fmt::Write;
+    let s = live_minute_summary();
+    let accounted = s.physical.segments(s.uma);
+    let mut out = String::with_capacity(4096);
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "  \"elapsed_ms\": {},", s.elapsed_ms);
+    let _ = writeln!(out, "  \"uma\": {},", s.uma);
+    for (idx, name) in [(0usize, "local"), (1usize, "nonlocal")] {
+        let res_name = if idx == 0 { "driver_sdk_residual_mib" } else { "nonlocal_residual_mib" };
+        match s.dxgi[idx] {
+            Some([budget, usage, avail, cur_res]) => {
+                let _ = writeln!(
+                    out,
+                    "  \"{name}\": {{\"accounted_mib\": {:.3}, \"usage_mib\": {:.3}, \"budget_mib\": {:.3}, \"available_for_reservation_mib\": {:.3}, \"current_reservation_mib\": {:.3}, \"{res_name}\": {:.3}}},",
+                    mib(accounted[idx]),
+                    mib(usage),
+                    mib(budget),
+                    mib(avail),
+                    mib(cur_res),
+                    signed_mib(signed_bytes(usage, accounted[idx])),
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  \"{name}\": {{\"accounted_mib\": {:.3}, \"usage_mib\": null, \"budget_mib\": null, \"{res_name}\": null}},",
+                    mib(accounted[idx]),
+                );
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "  \"parents\": {{\"card_mib\": {:.3}, \"pc_mib\": {:.3}, \"untagged\": {}}},",
+        mib(s.physical.parents[0]),
+        mib(s.physical.parents[1]),
+        s.untagged,
+    );
+    let _ = writeln!(out, "  \"pools\": {{");
+    for (i, pool) in TELEMETRY_POOLS.iter().enumerate() {
+        let [cu, pu] = s.used[i].map(mib);
+        let [ct, pt] = s.physical.tagged[i].map(mib);
+        let comma = if i + 1 < TELEMETRY_POOLS.len() { "," } else { "" };
+        let _ = writeln!(
+            out,
+            "    \"{pool}\": {{\"card_used_mib\": {cu:.3}, \"pc_used_mib\": {pu:.3}, \"card_tagged_mib\": {ct:.3}, \"pc_tagged_mib\": {pt:.3}}}{comma}"
+        );
+    }
+    let _ = writeln!(out, "  }},");
+    let a = &s.aliases;
+    let _ = writeln!(
+        out,
+        "  \"aliases\": {{\"own_mib\": {:.3}, \"active_heaps\": {}, \"active_mib\": {:.3}, \"replaced_heaps\": {}, \"replaced_mib\": {:.3}, \"tiled\": {}, \"placed\": {}, \"own_fallbacks\": {}}},",
+        mib(a.own_bytes), a.active_heaps, mib(a.active_bytes), a.replaced_heaps, mib(a.replaced_bytes), a.tiled, a.placed, a.own_fallbacks,
+    );
+    let t = &s.texheap;
+    let _ = writeln!(
+        out,
+        "  \"texheap\": {{\"blocks\": {}, \"pool_mib\": {:.3}, \"backing_mib\": {:.3}, \"taken_mib\": {:.3}, \"empty\": {}, \"oldest_empty_ms\": {}}},",
+        t.blocks, mib(t.pooled_bytes), mib(t.backing_bytes), mib(t.taken), t.empty, t.oldest_empty_ms,
+    );
+    let m = &s.mips;
+    let _ = writeln!(
+        out,
+        "  \"mips\": {{\"kept_mib\": {:.3}, \"shown_mib\": {:.3}, \"going_mib\": {:.3}}},",
+        mib(m.kept), mib(m.shown), mib(m.going),
+    );
+    let p = &s.pieces;
+    let _ = writeln!(
+        out,
+        "  \"pieces\": {{\"whole_256m_total\": {}, \"whole_256m_empty\": {}, \"reserved_units\": {}}},",
+        p.whole_256m_total, p.whole_256m_empty, p.reserved_units,
+    );
+    let _ = writeln!(
+        out,
+        "  \"heaps\": {{\"card\": {{\"live\": {}, \"live_mib\": {:.3}, \"empty\": {}, \"empty_mib\": {:.3}, \"lost_pieces\": {}}}, \"pc\": {{\"live\": {}, \"live_mib\": {:.3}, \"empty\": {}, \"empty_mib\": {:.3}, \"lost_pieces\": {}}}}},",
+        s.heaps.card.live, mib(s.heaps.card.live_bytes), s.heaps.card.empty, mib(s.heaps.card.empty_bytes), s.heaps.card.lost_pieces,
+        s.heaps.pc.live, mib(s.heaps.pc.live_bytes), s.heaps.pc.empty, mib(s.heaps.pc.empty_bytes), s.heaps.pc.lost_pieces,
+    );
+    let r = &s.rt;
+    let ratio = if r.slab_bytes == 0 { 0.0 } else { r.leased_bytes as f64 / r.slab_bytes as f64 };
+    let _ = writeln!(
+        out,
+        "  \"rt\": {{\"slab_bytes\": {}, \"leased_bytes\": {}, \"ratio\": {ratio:.4}, \"oversize_spares\": {}, \"static_trace_refusals\": {}, \"unflagged_compacts\": {}}},",
+        r.slab_bytes, r.leased_bytes, r.oversize_spares, r.static_trace_refusals, r.unflagged_compacts,
+    );
+    let _ = writeln!(
+        out,
+        "  \"placed_textures\": {{\"count\": {}, \"bytes\": {}, \"mib\": {:.3}}},",
+        s.placed_textures.0, s.placed_textures.1, mib(s.placed_textures.1),
+    );
+    match s.pager.stream {
+        Some((used, budget)) => {
+            let _ = writeln!(out, "  \"pager\": {{\"stream_used_mib\": {:.3}, \"stream_budget_mib\": {:.3}}},", mib(used), mib(budget));
+        }
+        None => {
+            let _ = writeln!(out, "  \"pager\": {{\"stream_used_mib\": null, \"stream_budget_mib\": null}},");
+        }
+    }
+    let _ = writeln!(out, "  \"driving_telemetry\": {},", if driving_json.trim().is_empty() { "{}" } else { driving_json.trim() });
+    let _ = writeln!(out, "  \"pass_breaks\": {}", if pass_breaks_json.trim().is_empty() { "{}" } else { pass_breaks_json.trim() });
+    let _ = writeln!(out, "}}");
+    out
 }

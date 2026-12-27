@@ -10,20 +10,20 @@
 //! cores of a faster class.
 //!
 //! `LARP_CORES` says what is done:
-//! - `fast`, the default: the threads that run the title are bound to the
-//!   host's better cores ([`better`]), with the layer's threads that do a
-//!   frame's work and the audio workers beside them. The host's scheduler
-//!   spreads them over those cores, ignoring the title's masks. Every other
+//! - `fast`, the default: when the host can supply a preferred subset of at
+//!   least fourteen logical processors, the title's threads and the layer's
+//!   frame threads are bound to it. The title's masks are not passed on: the
+//!   host's scheduler spreads those threads over those cores. Every other
 //!   thread runs on all the processors the process was started with, so
 //!   that compiles and writes do not take processors from the title's
 //!   threads while the others idle: the layer's pipeline workers, its
-//!   writers and watchers, storage workers, and the host libraries'
-//!   threads (the host D3D12's, the card driver's, the
+//!   writers and watchers, the emulated console units (storage, XMA), and
+//!   the host libraries' threads (the host D3D12's, the card driver's, the
 //!   host's thread pool). The process itself is not bound: a thread's mask
 //!   must lie inside its process's. A new thread starts with its process's
 //!   mask, not its creator's (on Windows; Wine's server does the same), so
 //!   each thread is bound by itself, before it runs anything of its own:
-//!   - the title's main thread first thing (`spawn_main`'s start, [`title_main_thread`]);
+//!   - the title's main thread first thing (`spawn_main`'s start, [`title_thread`]);
 //!   - every thread a title image creates: the title's `CreateThread` is
 //!     this module's, which creates it suspended and binds it ([`CreateThread`]);
 //!   - the layer's threads that run title code (the task queues' workers,
@@ -31,16 +31,17 @@
 //!     routines) as each starts ([`title_thread`]);
 //!   - the layer's frame threads as each starts (`larp_gpu::on_frame_thread`).
 //!
-//!   A mask a title image gives a thread with `SetThreadAffinityMask` (the
-//!   video library's, for its own threads: one console processor) is not
-//!   passed on either ([`SetThreadAffinityMask`]): it would take the thread
-//!   off those cores, or put it on one processor of them.
+//!   With an active placement plan, the video library's
+//!   [`SetThreadAffinityMask`] calls report the existing placement. Where
+//!   fast mode leaves threads unbound, those calls reach Windows.
 //!
 //!   A thread the card driver starts from the host's own side under Proton
 //!   is not a Windows thread: it takes its creator's mask (Linux), which is
-//!   all of the process's processors unless a bound thread created it. A host
-//!   whose cores are all alike to the process binds nothing.
-//! - `primary`: like `fast`, with one allowed hardware thread per selected core.
+//!   all of the process's processors unless a bound thread created it.
+//! - `tiers`: opt in to soft CPU-set tiers on hybrid hosts. Frame-critical
+//!   threads use Tier A, other title threads use Tier B, and Tier C leaves
+//!   room for background work. The tier masks exclude L3-less LP-E cores.
+//!   On homogeneous hosts, use the same placement as `fast`.
 //! - `title`: the process is not bound, and a mask of console processors is
 //!   translated: each console processor is one host core, taken in the
 //!   host's order, and the thread may run on every hardware thread of the
@@ -51,33 +52,23 @@
 //!   traces.) A host that cannot give each console processor
 //!   a core of its own gets no placement.
 //! - `free`: nothing is bound and no mask is passed on.
-//!
-//! `LARP_AUDIO_CORES` defaults to `fast` (follow the frame pool). `primary`
-//! avoids SMT siblings for audio alone and `all` leaves layer audio workers unbound.
-//! With `LARP_CORES=title`, title audio threads keep their translated masks
-//! even when `LARP_AUDIO_CORES=primary` is set.
-//! `LARP_AUDIO_MMCSS=1` opts APU, DSP and time-critical title threads into
-//! Pro Audio. XMA decoders retain their separate `LARP_AUDIO_PRIORITY` policy.
-//!
-//! `LARP_PRIORITY_BOOST=title` limits the title's wake-boost requests to its
-//! main thread and threads it creates. The default keeps wake boosts enabled.
-//! `0` or `allow` forwards the request to Windows for the whole process.
 #![allow(non_snake_case)]
 // Title code calls this through its import table, passing pointers the real
 // API would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Mutex, OnceLock};
 
+use larp_core::thread_policy::{
+    CpuVendor, HybridTier, HybridTopology, PlacementOutcome, apply_soft_cpuset_mask_to_thread,
+    cpu_vendor,
+};
+
 use crate::modules::files::host;
 use crate::{HleModule, hle_export};
-use windows_sys::Win32::System::Threading::THREAD_PRIORITY_TIME_CRITICAL;
 
 /// `GROUP_AFFINITY`.
 #[repr(C)]
@@ -221,58 +212,245 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
     masks.into_iter().fold(0, |all, mask| all | mask)
 }
 
-fn fastest_mask(cores: &[(u8, u64)]) -> Option<u64> {
-    let fastest = cores.iter().map(|core| core.0).max()?;
-    Some(cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1))
-}
-
 /// The host's better cores, as a mask of their processors: of its cores of
 /// the fastest class, those under the largest third-level cache where cache
 /// sizes differ, or one sufficiently large domain when equal-sized L3 caches
 /// span multiple CCDs; otherwise all of that class. `None` where the host
 /// does not describe its cores or has several processor groups.
-fn better(cores: &[(u8, u64)]) -> Option<(u64, u64)> {
-    /// A cache's entry: its level at 8, its size at 12, its processors'
-    /// mask at 40 and their group at 48.
+fn l3_caches() -> Vec<(u64, u64)> {
+    /// A cache's entry: level at 8, size at 12, GroupCount at 38, mask at 40,
+    /// and group at 48 (matches `larp_core::thread_policy::parse_lpi_l3_cache_records`).
     const ENTRY: usize = 56;
-    let fast = fastest_mask(cores)?;
-    // (size, the processors under it) of each third-level cache over them.
-    let caches: Vec<(u64, u64)> = described(CACHE)
+    described(CACHE)
         .unwrap_or_default()
         .iter()
-        .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
-        .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
+        .filter_map(|entry| {
+            if entry.len() < ENTRY || entry[8] != 3 {
+                return None;
+            }
+            let group_count = word(entry, 38, 2) as usize;
+            let needed = 40usize.checked_add(16usize.checked_mul(group_count.max(1))?)?;
+            if entry.len() < needed || group_count > 1 || word(entry, 48, 2) != 0 {
+                return None;
+            }
+            let mask = word(entry, 40, 8);
+            (mask != 0).then_some((word(entry, 12, 4), mask))
+        })
+        .collect()
+}
+
+fn better_from(cores: &[(u8, u64)], caches: &[(u64, u64)]) -> Option<u64> {
+    let fastest = cores.iter().map(|core| core.0).max()?;
+    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
+    let fast_caches: Vec<(u64, u64)> = caches
+        .iter()
+        .copied()
         .filter(|cache| cache.1 & fast != 0)
         .collect();
-    let under = largest_cache_mask(&caches, fast);
-    let preferred = if under & fast != 0 { under & fast } else { fast };
-    // A second equal-class cache domain is not an efficiency core.
-    Some((preferred, fast))
+    let under = largest_cache_mask(&fast_caches, fast);
+    Some(if under & fast != 0 { under & fast } else { fast })
+}
+
+fn better() -> Option<u64> {
+    let cores = classed_cores().ok()?;
+    let caches = l3_caches();
+    better_from(&cores, &caches)
+}
+
+/// Active thread placement strategy chosen once in [`Mode::Auto`], [`Mode::Fast`],
+/// [`Mode::NoLpe`], or [`Mode::Tiers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlacementPlan {
+    /// Hard affinity via `SetThreadAffinityMask` when the preferred mask
+    /// has at least fourteen allowed LPs and is a strict subset of `allowed`.
+    HardAffinity(u64),
+    /// Soft LP-E exclusion via `SetThreadSelectedCpuSets` on 3-tier hybrid CPUs
+    /// (`Core Ultra 185H` / `285H` / Lunar Lake). Allows `P | RingE` and
+    /// excludes L3-less SoC `lpe_mask` ONLY — never uses hard affinity.
+    NoLpe {
+        non_lpe_mask: u64,
+        lpe_mask: u64,
+        p_count: usize,
+        ring_e_count: usize,
+        lpe_count: usize,
+    },
+    /// Soft 3-tier `SetThreadSelectedCpuSets` on hybrid CPUs with a useful
+    /// partition. Tier A = full P-cores when there are at least 16 P LPs,
+    /// otherwise P + Ring E to leave room for the synchronous job pool.
+    /// Tier B = P + Ring E, Tier C = Ring E (or P + Ring E when `< 4` Ring E).
+    /// L3-less SoC LP-E cores are NEVER included in any tier.
+    HybridSoft {
+        tier_a: u64,
+        tier_b: u64,
+        tier_c: u64,
+        ring_e_mask: u64,
+        lpe_mask: u64,
+        p_count: usize,
+        ring_e_count: usize,
+        lpe_count: usize,
+    },
+    /// Homogeneous single-domain CPU (e.g. Ryzen 7 9800X3D), 2-tier Intel
+    /// hybrid default (`free`), or unsupported topology.
+    None,
+}
+
+fn cores_are_hybrid(cores: &[(u8, u64)]) -> bool {
+    cores.first().is_some_and(|first| cores.iter().any(|core| core.0 != first.0))
+}
+
+#[cfg(test)]
+fn choose_placement_plan_for_vendor(
+    mode: Mode,
+    vendor: CpuVendor,
+    cores: &[(u8, u64)],
+    caches: &[(u64, u64)],
+    allowed: u64,
+) -> PlacementPlan {
+    let topology = matches!(mode, Mode::Auto | Mode::NoLpe | Mode::Tiers)
+        .then(|| HybridTopology::from_masks(cores, caches, allowed))
+        .flatten();
+    placement_for_topology(mode, vendor, topology.as_ref(), cores, caches, allowed)
+}
+
+#[cfg(test)]
+fn choose_placement_plan(mode: Mode, cores: &[(u8, u64)], caches: &[(u64, u64)], allowed: u64) -> PlacementPlan {
+    let vendor = if cores_are_hybrid(cores) { CpuVendor::Intel } else { CpuVendor::Amd };
+    choose_placement_plan_for_vendor(mode, vendor, cores, caches, allowed)
+}
+
+fn no_lpe_plan(topo: &HybridTopology, allowed: u64) -> PlacementPlan {
+    if topo.lpe_lps.is_empty() {
+        return PlacementPlan::None;
+    }
+    let non_lpe_mask = topo.p_l3_mask & allowed;
+    let lpe_mask = topo.lpe_mask & allowed;
+    if non_lpe_mask != 0 && lpe_mask != 0 && non_lpe_mask != allowed {
+        return PlacementPlan::NoLpe {
+            non_lpe_mask,
+            lpe_mask,
+            p_count: topo.p_lps.len(),
+            ring_e_count: topo.ring_e_lps.len(),
+            lpe_count: topo.lpe_lps.len(),
+        };
+    }
+    PlacementPlan::None
+}
+
+fn leaves_the_console_its_processors(topo: &HybridTopology, allowed: u64) -> bool {
+    !topo.ring_e_lps.is_empty() && (topo.p_l3_mask & allowed).count_ones() >= CONSOLE_PROCESSORS as u32
+}
+
+fn placement_for_topology(
+    mode: Mode,
+    vendor: CpuVendor,
+    topology: Option<&HybridTopology>,
+    cores: &[(u8, u64)],
+    caches: &[(u64, u64)],
+    allowed: u64,
+) -> PlacementPlan {
+    match mode {
+        Mode::Free | Mode::Title | Mode::Spread => return PlacementPlan::None,
+        Mode::NoLpe => {
+            if let Some(topo) = topology.filter(|topo| topo.is_hybrid && !topo.lpe_lps.is_empty()) {
+                return no_lpe_plan(topo, allowed);
+            }
+            return PlacementPlan::None;
+        }
+        Mode::Auto => {
+            // Intel hybrid CPUs never default to HardAffinity (which starves
+            // non-HT Arrow Lake and direct/3rd-party launches on 8P hybrids):
+            // 3-tier Core Ultra (lpe_count > 0) defaults to soft `no-lpe`,
+            // while 2-tier 12th-14th gen / Arrow Lake desktop defaults to `free`.
+            // AMD Zen (uniform & dual-CCD X3D) and non-hybrid CPUs keep exact
+            // `fast` placement unchanged.
+            if vendor == CpuVendor::Intel && cores_are_hybrid(cores) {
+                if let Some(topo) = topology.filter(|topo| {
+                    topo.is_hybrid && !topo.lpe_lps.is_empty() && leaves_the_console_its_processors(topo, allowed)
+                }) {
+                    return no_lpe_plan(topo, allowed);
+                }
+                return PlacementPlan::None;
+            }
+        }
+        Mode::Tiers => {
+            if let Some(topo) = topology.filter(|topo| topo.is_hybrid) {
+                return hybrid_plan(topo, allowed);
+            }
+
+            // Tiers requires a valid hybrid topology before placing hybrid threads.
+            if cores_are_hybrid(cores) {
+                return PlacementPlan::None;
+            }
+        }
+        Mode::Fast => {}
+    }
+
+    let Some(better_mask) = better_from(cores, caches) else {
+        return PlacementPlan::None;
+    };
+    let wanted = better_mask & allowed;
+    if wanted != allowed && wanted.count_ones() >= CONSOLE_PROCESSORS as u32 {
+        return PlacementPlan::HardAffinity(wanted);
+    }
+    PlacementPlan::None
+}
+
+fn hybrid_plan(topo: &HybridTopology, allowed: u64) -> PlacementPlan {
+    let tier_a = topo.tier_mask(HybridTier::TierA);
+    let tier_b = topo.tier_mask(HybridTier::TierB);
+    let has_partition = tier_b != 0 && (tier_b != allowed || tier_a != tier_b);
+    if has_partition {
+        return PlacementPlan::HybridSoft {
+            tier_a,
+            tier_b,
+            tier_c: topo.tier_mask(HybridTier::TierC),
+            ring_e_mask: topo.ring_e_mask,
+            lpe_mask: topo.lpe_mask,
+            p_count: topo.p_lps.len(),
+            ring_e_count: topo.ring_e_lps.len(),
+            lpe_count: topo.lpe_lps.len(),
+        };
+    }
+    PlacementPlan::None
 }
 
 /// What `LARP_CORES` asks for (the module's text).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
+    /// Unset `LARP_CORES`: Intel hybrids default to `no-lpe` (when `lpe_count > 0`)
+    /// or `free` (2-tier); AMD Zen and non-hybrid CPUs use `fast`.
+    Auto,
     Fast,
-    Primary,
+    NoLpe,
+    Tiers,
     Title,
+    Spread,
     Free,
+}
+
+fn parse_mode(raw: Option<&str>) -> Mode {
+    match raw.map(str::trim) {
+        None | Some("") => Mode::Auto,
+        Some("fast") => Mode::Fast,
+        Some("no-lpe" | "nolpe" | "no_lpe") => Mode::NoLpe,
+        Some("tiers") => Mode::Tiers,
+        Some("title") => Mode::Title,
+        Some("spread") => Mode::Spread,
+        Some("free") => Mode::Free,
+        Some(other) => {
+            tracing::warn!(
+                "thread placement: unknown LARP_CORES={other}; expected fast, no-lpe, tiers, title, spread or free; using auto"
+            );
+            Mode::Auto
+        }
+    }
 }
 
 /// The mode, read when first asked ([`start`]).
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match std::env::var("LARP_CORES").as_deref().map(str::trim) {
-            Ok("primary") => Mode::Primary,
-            Ok("title") => Mode::Title,
-            Ok("free") => Mode::Free,
-            Ok("fast") | Err(_) => Mode::Fast,
-            Ok(other) => {
-                tracing::warn!("thread placement: unknown LARP_CORES={other}, using fast (fast, primary, title or free)");
-                Mode::Fast
-            }
-        };
+        let mode = parse_mode(std::env::var("LARP_CORES").ok().as_deref());
         if mode == Mode::Free {
             tracing::info!("thread placement: LARP_CORES=free; nothing is bound");
         }
@@ -280,170 +458,162 @@ fn mode() -> Mode {
     })
 }
 
-/// Reads the mode and, in fast or primary mode, which processors threads are
-/// bound to, and has the layer's frame threads bound as they start. Called
-/// once, before any title code runs.
+/// Reads the mode and registers placement for the layer's frame threads.
+/// Called once, before any title code runs.
 pub fn start() {
-    if let Some(mask) = bound_to() {
-        larp_gpu::set_frame_threads(mask.count_ones() as usize);
-        larp_gpu::on_frame_thread(frame_thread);
-        if background_ecores_mask().is_some() {
-            larp_gpu::on_background_thread(bind_background_ecores);
-        }
-        #[cfg(feature = "diagnostics")]
+    larp_gpu::on_frame_thread(frame_thread);
+    #[cfg(feature = "diagnostics")]
+    if binds_frame_threads() {
         larp_gpu::on_report(report);
     }
+    boost_start();
+    job_priority();
 }
 
-static BACKGROUND_MASK: AtomicU64 = AtomicU64::new(0);
-fn spare_cores(allowed: u64, fast: u64) -> u64 {
-    let slow = allowed & !fast;
-    if slow.count_ones() >= 4 && (allowed & fast).count_ones() >= 4 { slow } else { 0 }
+fn binds_frame_threads() -> bool {
+    placement_plan() != PlacementPlan::None || dpc_shield_mask().is_some()
 }
 
-fn background_ecores_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !matches!(
-            std::env::var("LARP_BG_ECORES").ok().as_deref().map(str::trim),
-            Some("0" | "off" | "false" | "OFF" | "FALSE")
-        )
-    })
+const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
+const THREAD_PRIORITY_ERROR_RETURN: i32 = i32::MAX;
+const RAISED_FRAME_THREADS: [&str; 2] = ["larp-relay", "larp-land"];
+
+fn raised_frame_thread_priority(name: Option<&str>, current: i32) -> Option<i32> {
+    let named = name.is_some_and(|name| RAISED_FRAME_THREADS.contains(&name));
+    (named && current != THREAD_PRIORITY_ERROR_RETURN && current < THREAD_PRIORITY_ABOVE_NORMAL)
+        .then_some(THREAD_PRIORITY_ABOVE_NORMAL)
 }
 
-fn background_ecores_mask() -> Option<usize> {
-    if !background_ecores_enabled() {
-        return None;
-    }
-    let bg = BACKGROUND_MASK.load(Relaxed);
-    if bg.count_ones() >= 4 {
-        Some(bg as usize)
-    } else {
-        None
-    }
-}
-
-/// Number of background E-cores available for offload (0 when disabled or non-hybrid).
-pub(crate) fn background_ecores_count() -> usize {
-    background_ecores_mask().map_or(0, |m| m.count_ones() as usize)
-}
-
-/// Binds (`ecores_only = true`) or unbinds (`false`) the current background worker
-/// thread onto non-frame E-cores so background decompression/compiles never preempt
-/// P-core title/render threads on hybrid CPUs (e.g. i5-14600KF 6P+8E).
-pub(crate) fn bind_background_ecores(ecores_only: bool) {
-    let Some(bg_mask) = background_ecores_mask() else { return };
-    // Restore the worker's original affinity on bulk loads. Its inherited
-    // mask may be narrower than the process-wide mask.
-    thread_local! { static OLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-    let previous = OLD.get();
-    if ecores_only == (previous != 0) { return; }
-    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
-    let old = set(current_thread(), if ecores_only { bg_mask } else { previous });
-    if old == 0 {
-        tracing::debug!("thread placement: background affinity request declined");
+fn raise_relay_and_land(thread: *mut c_void) {
+    let get = host!("kernel32.dll", "GetThreadPriority": extern "system" fn(*mut c_void) -> i32);
+    let Some(priority) = raised_frame_thread_priority(std::thread::current().name(), get(thread)) else {
         return;
-    }
-    OLD.set(if ecores_only { old } else { 0 });
-    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if ecores_only && !LOGGED.swap(true, Relaxed) {
-        tracing::info!(
-            ecores = listed(bg_mask as u64),
-            count = bg_mask.count_ones(),
-            "thread placement: background decompression & in-world pipeline workers offloaded to E-cores (LARP_BG_ECORES=1)"
+    };
+    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    if set(thread, priority) == 0 {
+        tracing::warn!(
+            thread = std::thread::current().name(),
+            error = %std::io::Error::last_os_error(),
+            "thread placement: could not raise a submission thread to ABOVE_NORMAL"
         );
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Placement {
-    bound: Option<usize>,
-    primary: Option<usize>,
-    physical: usize,
+/// Active placement plan for [`Mode::Auto`], [`Mode::Fast`], [`Mode::NoLpe`],
+/// or [`Mode::Tiers`].
+fn placement_plan() -> PlacementPlan {
+    static PLAN: OnceLock<PlacementPlan> = OnceLock::new();
+    *PLAN.get_or_init(|| match mode() {
+        mode @ (Mode::Auto | Mode::Fast | Mode::NoLpe | Mode::Tiers) => chosen_plan(mode),
+        Mode::Title | Mode::Spread | Mode::Free => PlacementPlan::None,
+    })
 }
 
-fn placement() -> Placement {
-    static CHOSEN: OnceLock<Placement> = OnceLock::new();
-    *CHOSEN.get_or_init(chosen)
-}
-
-fn bound_to() -> Option<usize> {
-    placement().bound
-}
-
-pub(crate) fn physical_fast_cores() -> usize {
-    physical_or_estimate(placement().physical, effective_frame_threads())
-}
-
-fn physical_or_estimate(physical: usize, logical: usize) -> usize {
-    // Without topology, assume two SMT siblings rather than oversizing the DSP pool.
-    if physical == 0 { (logical / 2).max(1) } else { physical }
-}
-
-fn select_cores(cores: &[(u8, u64)], allowed: u64, preferred: u64, fast: u64, mode: Mode) -> Placement {
-    // A process may have only the second sibling, or only a different L3 domain.
-    let mut frame = preferred & allowed;
-    if frame == 0 {
-        frame = fast & allowed;
+/// Short human-readable label for the active placement mode (startup telemetry).
+#[must_use]
+pub fn active_placement_mode() -> &'static str {
+    match (mode(), placement_plan()) {
+        (Mode::Free, _) => "free",
+        (Mode::Title, _) => "title",
+        (Mode::Spread, _) => "spread",
+        (Mode::Auto, PlacementPlan::NoLpe { .. }) => "auto(no-lpe)",
+        (Mode::Auto, PlacementPlan::HardAffinity(_)) => "auto(hard-affinity)",
+        (Mode::Auto, PlacementPlan::None) => "auto(free)",
+        (Mode::Auto, PlacementPlan::HybridSoft { .. }) => "auto(tiers)",
+        (Mode::Fast, PlacementPlan::HardAffinity(_)) => "fast(hard-affinity)",
+        (Mode::Fast, _) => "fast(unbound)",
+        (Mode::NoLpe, PlacementPlan::NoLpe { .. }) => "no-lpe",
+        (Mode::NoLpe, _) => "no-lpe(unbound)",
+        (Mode::Tiers, PlacementPlan::HybridSoft { .. }) => "tiers(hybrid-soft)",
+        (Mode::Tiers, PlacementPlan::HardAffinity(_)) => "tiers(hard-affinity)",
+        (Mode::Tiers, _) => "tiers(unbound)",
     }
-    if frame == 0 {
-        frame = allowed;
-    }
-    let primary = cores.iter().fold(0, |all, &(_, siblings)| {
-        let available = siblings & frame;
-        all | (available & available.wrapping_neg())
-    });
-    let restrict = |mask: u64| (mask != 0 && mask != allowed).then_some(mask as usize);
-    let bound = match mode {
-        Mode::Fast => restrict(frame),
-        Mode::Primary => restrict(primary).or_else(|| restrict(frame)),
-        Mode::Title | Mode::Free => None,
+}
+
+/// The processor mask shared by title-main and recording threads. On a
+/// 9950X3D the process mask can span both CCDs while these threads share
+/// only the V-Cache CCD.
+pub(crate) fn critical_title_mask(process_mask: usize) -> usize {
+    let preferred = match placement_plan() {
+        PlacementPlan::HardAffinity(mask) => mask,
+        PlacementPlan::NoLpe { non_lpe_mask, .. } => non_lpe_mask,
+        PlacementPlan::HybridSoft { tier_a, .. } => tier_a,
+        PlacementPlan::None => process_mask as u64,
     };
-    Placement {
-        bound,
-        primary: restrict(primary),
-        physical: primary.count_ones() as usize,
-    }
+    process_mask & preferred as usize
 }
 
-fn chosen() -> Placement {
-    let cores = classed_cores().unwrap_or_default();
-    if matches!(mode(), Mode::Title | Mode::Free) && !cores.is_empty() {
-        larp_gpu::list::set_stream_topology(cores.len(), 0);
-    }
+fn chosen_plan(mode: Mode) -> PlacementPlan {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
     if get(process, &mut allowed, &mut system) == 0 {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
-        return Placement::default();
+        return PlacementPlan::None;
     }
-    let Some((better, fast)) = better(&cores) else {
+    let Ok(cores) = classed_cores() else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
-        return Placement::default();
+        return PlacementPlan::None;
     };
-    let selected = select_cores(&cores, allowed as u64, better, fast, mode());
-    if matches!(mode(), Mode::Title | Mode::Free) {
-        return selected;
+    let caches = l3_caches();
+    let topology = if matches!(mode, Mode::Auto | Mode::NoLpe | Mode::Tiers) {
+        larp_core::thread_policy::hybrid_topology()
+            .cloned()
+            .or_else(|| HybridTopology::from_masks(&cores, &caches, allowed as u64))
+    } else {
+        None
+    };
+    let plan = placement_for_topology(mode, cpu_vendor(), topology.as_ref(), &cores, &caches, allowed as u64);
+    match plan {
+        PlacementPlan::HardAffinity(wanted) => {
+            tracing::info!(
+                bound = listed(wanted),
+                free = listed(allowed as u64),
+                "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
+                 as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
+                 libraries' threads) runs on all of the process's processors"
+            );
+        }
+        PlacementPlan::NoLpe {
+            non_lpe_mask,
+            lpe_mask,
+            p_count,
+            ring_e_count,
+            lpe_count,
+        } => {
+            tracing::info!(
+                non_lpe = listed(non_lpe_mask),
+                lpe_excluded = listed(lpe_mask),
+                "thread placement: soft LP-E exclusion active (P={p_count}, RingE={ring_e_count}, LPE={lpe_count} excluded)"
+            );
+        }
+        PlacementPlan::HybridSoft {
+            tier_a,
+            tier_b,
+            tier_c,
+            ring_e_mask,
+            lpe_mask,
+            p_count,
+            ring_e_count,
+            lpe_count,
+        } => {
+            tracing::info!(
+                tier_a = listed(tier_a),
+                tier_b = listed(tier_b),
+                tier_c = listed(tier_c),
+                ring_e = listed(ring_e_mask),
+                lpe_excluded = listed(lpe_mask),
+                "thread placement: hybrid CPU sets active (P={p_count}, RingE={ring_e_count}, LPE={lpe_count} excluded)"
+            );
+        }
+        PlacementPlan::None => {
+            tracing::info!(
+                processors = listed(allowed as u64),
+                "thread placement: no automatic binding on this topology"
+            );
+        }
     }
-    let physical = selected.physical;
-    let Some(wanted) = selected.bound else {
-        larp_gpu::list::set_stream_topology(physical, 0);
-        tracing::info!(
-            processors = listed(allowed as u64),
-            "thread placement: the host's cores are all alike to the process; nothing is bound"
-        );
-        return selected;
-    };
-    BACKGROUND_MASK.store(spare_cores(allowed as u64, fast), Relaxed);
-    larp_gpu::list::set_stream_topology(physical, background_ecores_count());
-    tracing::info!(
-        bound = listed(wanted as u64),
-        free = listed(allowed as u64),
-        background = ?background_ecores_mask().map(|m| listed(m as u64)),
-        "thread placement: selected title and background processors"
-    );
-    selected
+    plan
 }
 
 /// Whose a bound thread is.
@@ -457,206 +627,125 @@ enum Side {
 /// the host refused.
 static BOUND_THREADS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-/// Binds `thread` to [`bound_to`]'s processors, if any.
-fn bind(thread: *mut c_void, side: Side) {
-    let Some(mask) = bound_to() else { return };
-    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
-    if set(thread, mask) == 0 {
-        if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
-            tracing::warn!(
-                error = %std::io::Error::last_os_error(),
-                "thread placement: the host refused to bind a thread; it runs on all of the process's processors"
-            );
+/// Binds `thread` according to [`placement_plan`] for the given [`HybridTier`].
+fn bind_tier(thread: *mut c_void, side: Side, tier: HybridTier) {
+    match placement_plan() {
+        PlacementPlan::HardAffinity(mask) => {
+            let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
+            if set(thread, mask as usize) == 0 {
+                if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
+                    tracing::warn!(
+                        error = %std::io::Error::last_os_error(),
+                        "thread placement: the host refused to bind a thread; it runs on all of the process's processors"
+                    );
+                }
+                return;
+            }
+            BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
         }
-        return;
+        PlacementPlan::NoLpe { non_lpe_mask, .. } => {
+            if non_lpe_mask == 0 {
+                return;
+            }
+            let label = match side {
+                Side::Title => "title-no-lpe",
+                Side::Layer => "frame-no-lpe",
+            };
+            match apply_soft_cpuset_mask_to_thread(thread, label, non_lpe_mask, true) {
+                PlacementOutcome::Applied => {
+                    BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
+                }
+                PlacementOutcome::TemporarilyIneligible => {}
+                PlacementOutcome::Unsupported | PlacementOutcome::ApiError => {
+                    if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
+                        tracing::warn!(
+                            error = %std::io::Error::last_os_error(),
+                            "thread placement: SetThreadSelectedCpuSets unavailable for no-lpe; leaving OS default"
+                        );
+                    }
+                }
+            }
+        }
+        PlacementPlan::HybridSoft { tier_a, tier_b, tier_c, .. } => {
+            let mask = match tier {
+                HybridTier::TierA => tier_a,
+                HybridTier::TierB => tier_b,
+                HybridTier::TierC => tier_c,
+            };
+            if mask == 0 {
+                return;
+            }
+            let label = match (side, tier) {
+                (Side::Title, HybridTier::TierA) => "title-tier-a",
+                (Side::Title, HybridTier::TierB) => "title-tier-b",
+                (Side::Title, HybridTier::TierC) => "title-tier-c",
+                (Side::Layer, HybridTier::TierA) => "frame-tier-a",
+                (Side::Layer, HybridTier::TierB) => "frame-tier-b",
+                (Side::Layer, HybridTier::TierC) => "frame-tier-c",
+            };
+            match apply_soft_cpuset_mask_to_thread(thread, label, mask, true) {
+                PlacementOutcome::Applied => {
+                    BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
+                }
+                PlacementOutcome::TemporarilyIneligible => {
+                    // Existing process/thread affinity or CPU-set restriction left no overlap;
+                    // respect the restriction silently instead of widening it.
+                }
+                PlacementOutcome::Unsupported | PlacementOutcome::ApiError => {
+                    if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
+                        tracing::warn!(
+                            error = %std::io::Error::last_os_error(),
+                            "thread placement: SetThreadSelectedCpuSets unavailable for hybrid tier; leaving OS default"
+                        );
+                    }
+                }
+            }
+        }
+        PlacementPlan::None => {}
     }
-    BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
 }
 
 fn current_thread() -> *mut c_void {
     host!("kernel32.dll", "GetCurrentThread": extern "system" fn() -> *mut c_void)()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum AudioCores {
-    Fast,
-    Primary,
-    All,
-}
-
-impl AudioCores {
-    fn parse(value: Option<&str>) -> Self {
-        match value.map(str::trim) {
-            Some("primary") => Self::Primary,
-            Some("all") => Self::All,
-            _ => Self::Fast,
-        }
-    }
-
-    fn get() -> Self {
-        static POLICY: OnceLock<AudioCores> = OnceLock::new();
-        *POLICY.get_or_init(|| Self::parse(std::env::var("LARP_AUDIO_CORES").ok().as_deref()))
-    }
-
-    fn mask(self, selected: Placement) -> Option<usize> {
-        match self {
-            Self::Fast => selected.bound,
-            Self::Primary => selected.primary.or(selected.bound),
-            Self::All => None,
-        }
-    }
-
-    fn overrides_title(self, mode: Mode) -> bool {
-        self == Self::Primary && mode != Mode::Title
-    }
-}
-
-fn bind_audio(thread: *mut c_void, policy: AudioCores) {
-    if let Some(mask) = policy.mask(placement()) {
-        // SAFETY: a host thread handle and a subset of the process mask.
-        if unsafe { windows_sys::Win32::System::Threading::SetThreadAffinityMask(thread, mask) } == 0 {
-            tracing::debug!("audio: host declined thread affinity");
-        }
-    }
-}
-
-fn disable_thread_power_throttling(thread: *mut c_void) -> bool {
-    use windows_sys::Win32::System::Threading::{
-        SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
-        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
-    };
-    let keep = THREAD_POWER_THROTTLING_STATE {
-        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-        StateMask: 0,
-    };
-    // SAFETY: the host borrows the thread handle and the typed state only for this call.
-    unsafe {
-        SetThreadInformation(thread, ThreadPowerThrottling, (&raw const keep).cast(), size_of_val(&keep) as u32) != 0
-    }
-}
-
-// The task handle must be reverted by the thread that registered it. Keeping
-// the raw pointer in the guard makes it neither Send nor Sync.
-pub(crate) struct ProAudio {
-    handle: *mut c_void,
-    revert: unsafe extern "system" fn(*mut c_void) -> i32,
-}
-
-impl Drop for ProAudio {
-    fn drop(&mut self) {
-        // SAFETY: this guard owns one successful registration on this thread.
-        unsafe { (self.revert)(self.handle) };
-    }
-}
-
-#[cfg(windows)]
-fn register_pro_audio() -> Option<ProAudio> {
-    type Set = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
-    type Revert = unsafe extern "system" fn(*mut c_void) -> i32;
-    // Resolve both exports before acquiring anything. The host caches the DLL.
-    static AVRT: OnceLock<Option<(Set, Revert)>> = OnceLock::new();
-    let &(set, revert) = AVRT.get_or_init(|| {
-        let set = crate::host::function("avrt.dll", "AvSetMmThreadCharacteristicsW")?;
-        let revert = crate::host::function("avrt.dll", "AvRevertMmThreadCharacteristics")?;
-        // SAFETY: these are the documented signatures of the System32 exports.
-        Some(unsafe {
-            (std::mem::transmute::<usize, Set>(set), std::mem::transmute::<usize, Revert>(revert))
-        })
-    }).as_ref()?;
-    let mut index = 0;
-    // SAFETY: NUL-terminated task name and a writable task index.
-    let handle = unsafe { set(windows_sys::w!("Pro Audio"), &mut index) };
-    if handle.is_null() {
-        None
-    } else {
-        Some(ProAudio { handle, revert })
-    }
-}
-
-#[cfg(not(windows))]
-fn register_pro_audio() -> Option<ProAudio> {
-    None
-}
-
-// Keep real-time MMCSS scheduling opt-in on hybrid and small CPUs, where
-// boosting more workers can starve the threads they depend on.
-pub(crate) fn audio_mmcss() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| priority_opt_in(std::env::var("LARP_AUDIO_MMCSS").ok().as_deref()))
-}
-
-/// Keep the returned guard for the whole worker loop. XMA can opt out of
-/// priority changes while keeping the console float mode and affinity.
-#[must_use]
-pub(crate) fn audio_thread(priority: Option<i32>, role: &'static str, mmcss: bool) -> Option<ProAudio> {
-    console_float_mode();
-    let thread = current_thread();
-    bind_audio(thread, AudioCores::get());
-    let priority = priority?;
-    let high_qos = disable_thread_power_throttling(thread);
-    // SAFETY: the pseudo-handle refers to this worker.
-    let raised = unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) != 0 };
-    let guard = if mmcss { register_pro_audio() } else { None };
-    tracing::info!(role, priority, raised, high_qos, mmcss = guard.is_some(), "audio: worker scheduling");
-    guard
-}
-
-thread_local! {
-    static TITLE_ATTEMPTED: Cell<bool> = const { Cell::new(false) };
-    static TITLE_AUDIO: Cell<Option<ProAudio>> = const { Cell::new(None) };
-}
-
-fn ensure_title_audio(priority: i32, register: impl FnOnce() -> Option<ProAudio>) {
-    // GetThreadPriority returns i32::MAX on error. Never promote that case,
-    // or retry a refused registration on subsequent priority requests.
-    if priority == THREAD_PRIORITY_TIME_CRITICAL && !TITLE_ATTEMPTED.replace(true) {
-        let guard = register();
-        static LOGGED: OnceLock<()> = OnceLock::new();
-        LOGGED.get_or_init(|| tracing::info!(mmcss = guard.is_some(), "audio: title Pro Audio registration"));
-        TITLE_AUDIO.set(guard);
-    }
-}
-
 /// Binds the calling thread, one that runs title code, where the title's
-/// threads run and sets the console's floating-point mode. Called first by such a thread.
+/// threads run (the module's text), and gives it the console's floating
+/// point mode ([`console_float_mode`]). Called first by such a thread.
 pub fn title_thread() {
     console_float_mode();
-    bind(current_thread(), Side::Title);
-}
-
-/// Called before DLL attach and TLS callbacks. Layer workers that only run
-/// title callbacks share the placement above, but keep their own wake boosts.
-pub fn title_main_thread() {
-    title_thread();
-    if priority_boost() == PriorityBoost::Title {
-        track_title_thread(current_thread());
-    }
+    bind_tier(current_thread(), Side::Title, HybridTier::TierA);
 }
 
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
-#[cfg(target_arch = "x86_64")]
 const FTZ_DAZ: u32 = 0x8000 | 0x0040;
 
-/// Whether title threads get [`FTZ_DAZ`]: on unless `LARP_DENORMALS=keep`.
+/// Whether title threads get [`FTZ_DAZ`] (`LARP_DENORMALS`): unset, `flush`,
+/// or `1` flush (default ON); `keep`, `0`, or `off` leave the host's mode.
 fn flush_denormals() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let keep = std::env::var("LARP_DENORMALS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"));
-        tracing::info!(
-            flush = !keep,
-            "title threads: denormal floats flushed to zero as on the console (LARP_DENORMALS=keep turns it off)"
-        );
-        !keep
+        let flush = std::env::var("LARP_DENORMALS")
+            .ok()
+            .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "keep" | "0" | "off"));
+        if flush {
+            tracing::info!("title threads: denormal floats flushed to zero as on the console (LARP_DENORMALS=flush)");
+        }
+        flush
     })
 }
 
-/// Enables the console's denormal handling to avoid slow subnormal arithmetic
-/// in the title's mixer and the XMA decoder.
-pub(crate) fn console_float_mode() {
-    if !flush_denormals() {
-        return;
+/// Sets flush-to-zero and denormals-are-zero on the calling thread, as the
+/// console runs title code. Prevents 10-100x x86 microcode denormal stalls
+/// in decaying reverb/filter tails and audio/physics math.
+pub fn console_float_mode() {
+    if flush_denormals() {
+        set_ftz_daz();
     }
+}
+
+/// [`FTZ_DAZ`] on for the calling thread.
+fn set_ftz_daz() {
     #[cfg(target_arch = "x86_64")]
     {
         let mut csr = 0u32;
@@ -683,29 +772,21 @@ extern "system" fn title_start(start: *mut c_void) -> u32 {
     // thread alone.
     let Start { start, parameter } = *unsafe { Box::from_raw(start.cast::<Start>()) };
     console_float_mode();
-    // The title sets audio priority on suspended threads before ResumeThread.
-    // MMCSS is caller-only. Read our own priority here, avoiding stale thread
-    // IDs, a cross-thread handshake and checks in the packet or sleep paths.
-    if audio_mmcss() {
-        // SAFETY: the pseudo-handle refers to this newly started thread.
-        let priority = unsafe { windows_sys::Win32::System::Threading::GetThreadPriority(current_thread()) };
-        ensure_title_audio(priority, register_pro_audio);
-    }
-    let result = start(parameter);
-    if priority_boost() == PriorityBoost::Title {
-        // SAFETY: this ID cannot be reused while this thread is running.
-        let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
-        TITLE_BOOST.lock().unwrap_or_else(|e| e.into_inner()).threads.remove(&id);
-    }
-    if TITLE_ATTEMPTED.get() {
-        drop(TITLE_AUDIO.take());
-    }
-    result
+    start(parameter)
 }
 
-/// Binds a thread of the layer's that does a frame's work (`larp_gpu::on_frame_thread`).
+/// [`title_thread`] for a thread of the layer's that does a frame's work
+/// (`larp_gpu::on_frame_thread`).
 fn frame_thread() {
-    bind(current_thread(), Side::Layer);
+    let thread = current_thread();
+    raise_relay_and_land(thread);
+    if !binds_frame_threads() {
+        return;
+    }
+    bind_tier(thread, Side::Layer, HybridTier::TierA);
+    if let Some(mask) = dpc_shield_mask() {
+        apply_dpc_shield(thread, mask);
+    }
 }
 
 /// The report's line, when threads were bound since the last one.
@@ -730,6 +811,160 @@ fn report() {
 /// `CREATE_SUSPENDED`.
 const CREATE_SUSPENDED: u32 = 4;
 
+/// Maps `CreateThread` handle -> real guest engine thread entry RVA (when started
+/// via the title's trampoline at `title+0x2215ea0`) so `SetThreadPriority`
+/// can fix console-vs-PC priority inversions.
+static THREAD_ENTRY_RVA: Mutex<Option<std::collections::HashMap<usize, usize>>> = Mutex::new(None);
+
+fn record_thread_entry(thread: *mut c_void, start: *const c_void, parameter: *mut c_void) -> Option<usize> {
+    if thread.is_null() || parameter.is_null() {
+        return None;
+    }
+    let base = crate::runtime::main_image()?;
+    if (start as usize).wrapping_sub(base) != 0x221_5ea0 {
+        return None;
+    }
+    // SAFETY: title's thread-start wrapper block `[real_fn, real_arg, handle]`.
+    let real_fn = unsafe { (parameter as *const usize).read_unaligned() };
+    let rva = real_fn.wrapping_sub(base);
+    let mut map = THREAD_ENTRY_RVA.lock().unwrap_or_else(|e| e.into_inner());
+    map.get_or_insert_with(std::collections::HashMap::new).insert(thread as usize, rva);
+    Some(rva)
+}
+
+const AUDIO_FRAME_TIMER: usize = 0x25a_56f0;
+
+fn parse_job_priority(raw: Option<&str>) -> i32 {
+    raw.and_then(|value| value.trim().parse().ok()).unwrap_or(0)
+}
+
+fn job_priority() -> i32 {
+    static PRIORITY: OnceLock<i32> = OnceLock::new();
+    *PRIORITY.get_or_init(|| {
+        let job_prio = parse_job_priority(std::env::var("LARP_JOB_PRIO").ok().as_deref());
+        tracing::info!(
+            "thread priority policy: LARP_JOB_PRIO={job_prio} LARP_CT_PRIO={}",
+            priority_policy() as u8
+        );
+        job_prio
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PriorityPolicy {
+    Stock = 0,
+    SimFirst = 1,
+    SimBesideRecorders = 2,
+}
+
+impl PriorityPolicy {
+    fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("1" | "on" | "true" | "yes") => Self::SimFirst,
+            Some("2") => Self::SimBesideRecorders,
+            _ => Self::Stock,
+        }
+    }
+}
+
+fn priority_policy() -> PriorityPolicy {
+    static POLICY: OnceLock<PriorityPolicy> = OnceLock::new();
+    *POLICY.get_or_init(|| PriorityPolicy::parse(std::env::var("LARP_CT_PRIO").ok().as_deref()))
+}
+
+pub fn boosts_critical_phases() -> bool {
+    priority_policy() != PriorityPolicy::Stock
+}
+
+fn disable_wake_boost(thread: *mut c_void) {
+    let set = host!("kernel32.dll", "SetThreadPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32);
+    if set(thread, 1) == 0 {
+        tracing::warn!(error = %std::io::Error::last_os_error(), "thread priority policy: a job worker kept its wake boost");
+    }
+}
+
+const SUBRENDER_RECORDER: usize = 0x43c_4140;
+const RENDER_THREAD: usize = 0x23c_efb0;
+const RENDER_THREAD_BODY: usize = 0x23c_efe0;
+
+fn scheduled_priority(rva: usize, requested: i32, policy: PriorityPolicy, job_priority: i32) -> i32 {
+    use PriorityPolicy::{SimBesideRecorders, SimFirst, Stock};
+    match (rva, policy) {
+        (AUDIO_FRAME_TIMER, _) => requested.max(1),
+        (SUBRENDER_RECORDER, Stock) => requested.max(2),
+        (SUBRENDER_RECORDER, SimFirst) => requested.max(0),
+        (SUBRENDER_RECORDER, SimBesideRecorders) => requested.max(1),
+        (RENDER_THREAD | RENDER_THREAD_BODY, Stock | SimBesideRecorders) => requested.max(2),
+        (TITLE_MIX_WORKER, Stock) if requested == 2 => job_priority,
+        (TITLE_MIX_WORKER, SimBesideRecorders) if requested == 2 => 1,
+        _ => requested,
+    }
+}
+
+fn thread_entry(thread: *mut c_void) -> Option<usize> {
+    THREAD_ENTRY_RVA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&(thread as usize)).copied())
+}
+
+/// Maps a known title entry RVA to its hybrid 3-tier execution class:
+/// Render and Subrender use the frame CPU set. SysDependency and the mixer
+/// share a start address and are classified by their priority request.
+fn hybrid_tier_for_title_rva(rva: Option<usize>) -> HybridTier {
+    match rva {
+        Some(0x43c_4140 | 0x23c_efb0 | 0x23c_efe0 | AUDIO_FRAME_TIMER) => HybridTier::TierA,
+        _ => HybridTier::TierB,
+    }
+}
+
+use super::audio::scheduling::{self, TITLE_MIX_WORKER};
+
+/// Preserve the title mixer's deadline priority by default. Boost recording
+/// and render workers, and keep SysDependency jobs below them.
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, mut priority: i32) -> i32 {
+    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    if let Some(rva) = thread_entry(thread) {
+        let orig = priority;
+        match rva {
+            TITLE_MIX_WORKER if priority == 15 => {
+                use larp_core::thread_policy::{AudioThread, place_audio_thread};
+                if let Some(policy) = scheduling::title_policy(rva, priority) {
+                    place_audio_thread(thread, AudioThread::Mixer, "title audio mixer");
+                    let result = set(thread, policy.priority);
+                    scheduling::note_mixer(thread, policy, result != 0);
+                    return result;
+                }
+            }
+            TITLE_MIX_WORKER if priority == 2 => {
+                if matches!(placement_plan(), PlacementPlan::HybridSoft { .. }) {
+                    bind_tier(thread, Side::Title, HybridTier::TierA);
+                }
+                if priority_policy() == PriorityPolicy::SimBesideRecorders {
+                    disable_wake_boost(thread);
+                }
+            }
+            _ => {}
+        }
+        priority = scheduled_priority(rva, orig, priority_policy(), job_priority());
+        if matches!(rva, RENDER_THREAD | RENDER_THREAD_BODY)
+            && let Some(mask) = dpc_shield_mask()
+        {
+            apply_dpc_shield(thread, mask);
+        }
+        if priority != orig {
+            tracing::info!(
+                entry = format_args!("title+{rva:#x}"),
+                from = orig,
+                to = priority,
+                "thread priority adjusted for PC scheduling"
+            );
+        }
+    }
+    set(thread, priority)
+}
+
 /// A title image's new thread, bound where the title's threads run (the
 /// module's text) before it runs: created suspended, bound, then let go
 /// unless the title asked for it suspended.
@@ -742,53 +977,99 @@ pub extern "system" fn CreateThread(
     id: *mut u32,
 ) -> *mut c_void {
     let create = host!("kernel32.dll", "CreateThread": extern "system" fn(*const c_void, usize, *const c_void, *mut c_void, u32, *mut u32) -> *mut c_void);
-    let (start, parameter, wrapped) = if !start.is_null() {
-        // SAFETY: the title passes a thread start routine with this signature.
+    let orig_start = start;
+    let orig_parameter = parameter;
+    // Wrap the title's start routine so each thread sets FTZ|DAZ before running.
+    let (start, parameter, wrapped) = if !start.is_null() && flush_denormals() {
+        // SAFETY: the title passes a thread start routine.
         let routine = unsafe { std::mem::transmute::<*const c_void, extern "system" fn(*mut c_void) -> u32>(start) };
         let wrapped = Box::into_raw(Box::new(Start { start: routine, parameter }));
         (title_start as *const c_void, wrapped.cast::<c_void>(), Some(wrapped))
     } else {
         (start, parameter, None)
     };
-    let bind_before_start = bound_to().is_some();
-    let track = priority_boost() == PriorityBoost::Title;
-    let host_flags = if bind_before_start || track { flags | CREATE_SUSPENDED } else { flags };
-    let thread = create(attributes, stack, start, parameter, host_flags, id);
-    if thread.is_null() {
-        if let Some(wrapped) = wrapped {
-            // SAFETY: Windows did not create a thread to take ownership.
+    let free_if_not_made = |thread: *mut c_void| {
+        if thread.is_null()
+            && let Some(wrapped) = wrapped
+        {
+            // SAFETY: no thread was made to take it.
             drop(unsafe { Box::from_raw(wrapped) });
         }
-    } else if bind_before_start || track {
-        if bind_before_start {
-            bind(thread, Side::Title);
-        }
-        if track {
-            track_title_thread(thread);
-        }
-        if flags & CREATE_SUSPENDED == 0 {
-            host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
-        }
+        thread
+    };
+    if placement_plan() == PlacementPlan::None {
+        let thread = free_if_not_made(create(attributes, stack, start, parameter, flags, id));
+        let _ = record_thread_entry(thread, orig_start, orig_parameter);
+        return thread;
+    }
+    let thread = free_if_not_made(create(attributes, stack, start, parameter, flags | CREATE_SUSPENDED, id));
+    if thread.is_null() {
+        return thread;
+    }
+    let rva = record_thread_entry(thread, orig_start, orig_parameter);
+    // The mixer and SysDependency share a startup RVA. Their priority request
+    // identifies the role before we narrow the thread's inherited CPU sets.
+    if rva != Some(TITLE_MIX_WORKER) || !matches!(placement_plan(), PlacementPlan::HybridSoft { .. }) {
+        bind_tier(thread, Side::Title, hybrid_tier_for_title_rva(rva));
+    }
+    if flags & CREATE_SUSPENDED == 0 {
+        host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
     }
     thread
 }
 
-/// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the
-/// module's text; the answer is the mask the thread is taken to have, the
-/// better cores); in the other modes the host's call as it is.
+/// Use the active LP count in the caller's processor group, like the title's
+/// GetLogicalProcessorInformation scan, even when the process is restricted.
+fn host_lp_count() -> u32 {
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+    static COUNT: OnceLock<u32> = OnceLock::new();
+    *COUNT.get_or_init(|| {
+        let mut info = SYSTEM_INFO::default();
+        // SAFETY: info is writable and sized for SYSTEM_INFO.
+        unsafe { GetSystemInfo(&mut info) };
+        info.dwNumberOfProcessors
+    })
+}
+
+/// The title's cpu = -1 default at 0x1ad0f9a uses a 32-bit SHLX then NOT.
+/// At 32+ LPs the count wraps, so "all" can pin a thread to just the low LPs.
+fn wrapped_default(mask: u64, lp_count: u32) -> bool {
+    lp_count >= u32::BITS && (mask == 0 || mask == u64::from(!u32::MAX.wrapping_shl(lp_count)))
+}
+
+/// An active plan or a wrapped title default reports the existing placement.
+/// Other masks go to the host.
 pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
     static SAID: std::sync::Once = std::sync::Once::new();
-    match bound_to() {
-        Some(bound) => {
+    match placement_plan() {
+        PlacementPlan::HardAffinity(bound) => {
             SAID.call_once(|| {
                 tracing::debug!(
                     asked = listed(mask as u64),
                     "thread placement: a title image places a thread with SetThreadAffinityMask; not passed on"
                 )
             });
-            bound
+            bound as usize
         }
-        None => host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(thread, mask),
+        PlacementPlan::NoLpe { .. } | PlacementPlan::HybridSoft { .. } => {
+            SAID.call_once(|| {
+                tracing::debug!(
+                    asked = listed(mask as u64),
+                    "thread placement: soft hybrid CPU sets active; title SetThreadAffinityMask not passed on"
+                )
+            });
+            // Preserve Windows' previous hard affinity mask contract (and return 0
+            // on an invalid handle) instead of synthesizing a soft tier mask.
+            larp_core::thread_policy::query_thread_hard_affinity(thread)
+                .map_or(0, |prev| prev as usize)
+        }
+        PlacementPlan::None if wrapped_default(mask as u64, host_lp_count()) => {
+            larp_core::thread_policy::query_thread_hard_affinity(thread)
+                .map_or(0, |prev| prev as usize)
+        }
+        PlacementPlan::None => {
+            host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(thread, mask)
+        }
     }
 }
 
@@ -823,13 +1104,12 @@ fn listed(mask: u64) -> String {
     out.join(", ")
 }
 
-/// What the layer does with a mask the title places a thread with, in
-/// [`Mode::Title`].
+/// How to handle the title's group affinity request.
+#[derive(Debug, PartialEq, Eq)]
 enum Placed {
     /// A mask of console processors: these host processors.
     Host(u64),
-    /// A mask of console processors on a host with no core for each: the
-    /// thread is not placed.
+    /// Leave the thread's current placement alone.
     Dropped,
     /// Not console processors (no processor, or one past the console's:
     /// the title's mask of "all", which it makes from the host's own
@@ -837,15 +1117,106 @@ enum Placed {
     AsItIs,
 }
 
-fn placed(mask: u64) -> Placed {
+fn placed(mode: Mode, mask: u64, lp_count: u32) -> Placed {
+    if !matches!(mode, Mode::Title | Mode::Spread) || wrapped_default(mask, lp_count) {
+        return Placed::Dropped;
+    }
     if mask == 0 || mask >> CONSOLE_PROCESSORS != 0 {
         return Placed::AsItIs;
     }
+    if mode == Mode::Spread { placed_spread(mask) } else { placed_title(mask) }
+}
+
+fn placed_title(mask: u64) -> Placed {
     match cores() {
         Ok(cores) => Placed::Host(
             (0..CONSOLE_PROCESSORS).filter(|k| mask >> k & 1 == 1).fold(0, |host, k| host | cores[k]),
         ),
         Err(_) => Placed::Dropped,
+    }
+}
+
+/// Logical processors ordered fastest efficiency class first, taking each
+/// physical core's first logical processor before any core's SMT sibling.
+fn spread_logical_order(cores: &[(u8, u64)]) -> Vec<u8> {
+    let mut sorted: Vec<(u8, u64)> = cores.iter().copied().filter(|&(_, mask)| mask != 0).collect();
+    sorted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.trailing_zeros().cmp(&b.1.trailing_zeros())));
+
+    let mut order = Vec::new();
+    let mut remaining: Vec<u64> = sorted.into_iter().map(|(_, mask)| mask).collect();
+    loop {
+        let mut pushed = false;
+        for mask in &mut remaining {
+            if *mask != 0 {
+                let bit = mask.trailing_zeros() as u8;
+                order.push(bit);
+                *mask &= *mask - 1;
+                pushed = true;
+            }
+        }
+        if !pushed {
+            break;
+        }
+    }
+    order
+}
+
+fn remap_spread_mask(mask: u64, order: &[u8]) -> u64 {
+    let mut out = 0u64;
+    for i in 0..u64::BITS as usize {
+        if mask & (1u64 << i) == 0 {
+            continue;
+        }
+        let to = order.get(i).map_or(i, |&p| p as usize);
+        if to < u64::BITS as usize {
+            out |= 1u64 << to;
+        }
+    }
+    out
+}
+
+fn spread_order() -> Option<&'static [u8]> {
+    static ORDER: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    ORDER
+        .get_or_init(|| match classed_cores() {
+            Ok(cores) => {
+                let order = spread_logical_order(&cores);
+                if order.is_empty() {
+                    tracing::info!(
+                        "thread placement: LARP_CORES=spread found no processors in group 0; \
+                         the title's placement of its threads is not passed on"
+                    );
+                    return None;
+                }
+                tracing::info!(
+                    order = ?order,
+                    "thread placement: LARP_CORES=spread maps console processors across distinct physical cores first"
+                );
+                Some(order)
+            }
+            Err(why) => {
+                tracing::info!(
+                    "thread placement: LARP_CORES=spread could not read host cores ({}); \
+                     the title's placement of its threads is not passed on",
+                    match why {
+                        NoCores::NotTold => "it would not describe its cores".to_owned(),
+                        NoCores::Groups => "its processors are in more than one group".to_owned(),
+                        NoCores::Few(cores) => format!("it has {cores} cores of its fastest kind"),
+                    }
+                );
+                None
+            }
+        })
+        .as_deref()
+}
+
+fn placed_spread(mask: u64) -> Placed {
+    match spread_order() {
+        Some(order) => {
+            let mapped = remap_spread_mask(mask, order);
+            if mapped != 0 { Placed::Host(mapped) } else { Placed::Dropped }
+        }
+        None => Placed::Dropped,
     }
 }
 
@@ -869,6 +1240,16 @@ fn said(mask: u64, host: Option<u64>, done: bool) {
     }
 }
 
+fn timer_placement(placed: Placed, allowed: u64) -> Placed {
+    // Inherit the current placement when the console's LPs 8..13 cannot
+    // be represented or the translated mask escapes the permitted set.
+    match placed {
+        Placed::Host(mask) if allowed.count_ones() >= CONSOLE_PROCESSORS as u32
+            && mask != 0 && mask & !allowed == 0 => Placed::Host(mask),
+        _ => Placed::Dropped,
+    }
+}
+
 /// The title's placement of a thread: not passed on, or translated from the
 /// console's processors to the host's, by the mode (the module's text).
 pub extern "system" fn SetThreadGroupAffinity(
@@ -882,7 +1263,13 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
     // SAFETY: the title passes a `GROUP_AFFINITY`.
     let asked = unsafe { affinity.read_unaligned() };
-    let placed = if mode() == Mode::Title { placed(asked.mask as u64) } else { Placed::Dropped };
+    let placed = placed(mode(), asked.mask as u64, host_lp_count());
+    let placed = if thread_entry(thread) == Some(AUDIO_FRAME_TIMER) {
+        let allowed = larp_core::thread_policy::query_thread_hard_affinity(thread).unwrap_or(0);
+        timer_placement(placed, allowed)
+    } else {
+        placed
+    };
     match placed {
         Placed::AsItIs => set(thread, affinity, previous),
         Placed::Host(mask) => {
@@ -905,278 +1292,110 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
-/// Effective logical processor count available to title and frame threads
-/// (the bound P-core / L3-domain pool when fast or primary mode binds, else total
-/// logical processors).
-pub fn effective_frame_threads() -> usize {
-    bound_to()
-        .map(|m| m.count_ones() as usize)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get()))
-}
-
-/// Caps title thread priority requests on 6-core/12-thread and smaller CPUs
-/// (`LARP_TITLE_PRIORITY_MAX`, default `1` = `THREAD_PRIORITY_ABOVE_NORMAL` on
-/// <=12 logical processors, unclamped on larger CPUs; MiniXS #501).
-fn title_priority_max() -> Option<i32> {
-    static MAX: OnceLock<Option<i32>> = OnceLock::new();
-    *MAX.get_or_init(|| {
-        if let Ok(raw) = std::env::var("LARP_TITLE_PRIORITY_MAX") {
-            let s = raw.trim();
-            if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("none") {
-                return None;
-            }
-            if let Ok(v) = s.parse::<i32>() {
-                tracing::info!(max_priority = v, "title thread priority cap set via LARP_TITLE_PRIORITY_MAX");
-                return Some(v.clamp(-2, 15));
-            }
-        }
-        let logical = effective_frame_threads();
-        if logical <= 12 {
-            tracing::info!(
-                max_priority = 1,
-                logical,
-                "title thread priority capped at ABOVE_NORMAL (+1) on <=12T bound/logical pool (MiniXS #501; LARP_TITLE_PRIORITY_MAX=off disables)"
-            );
-            Some(1)
-        } else {
-            None
-        }
-    })
-}
-
-fn priority_opt_in(value: Option<&str>) -> bool {
-    value.is_some_and(|s| {
-        let s = s.trim();
-        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
-    })
-}
-
-/// Opt-in pending timing on this runtime. Adapted from ka1qux/clancy-larp
-/// 9be9ccf (GPL-3.0-or-later). Here list resets can be replayed by helpers,
-/// so the runner scopes the boost to the title's actual render phases.
-pub fn recording_priority_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| priority_opt_in(std::env::var("LARP_RECORD_PRIORITY").ok().as_deref()))
-}
-
-/// Preserve the title's priority cap and any priority change during a phase.
-/// In particular, a serial phase can run on a thread with other duties.
-pub fn with_recording_priority<T>(record: impl FnOnce() -> T) -> T {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority};
-    if !recording_priority_enabled() {
-        return record();
-    }
-    // SAFETY: the pseudo-handle is used synchronously on the calling thread.
-    let thread = unsafe { GetCurrentThread() };
-    record_at_priority(
-        title_priority_max(),
-        || unsafe { GetThreadPriority(thread) },
-        |priority| unsafe { SetThreadPriority(thread, priority) != 0 },
-        record,
-    )
-}
-
-fn record_at_priority<T>(
-    cap: Option<i32>,
-    get: impl Fn() -> i32,
-    set: impl Fn(i32) -> bool,
-    record: impl FnOnce() -> T,
-) -> T {
-    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
-    let target = cap.map_or(THREAD_PRIORITY_HIGHEST, |max| max.min(THREAD_PRIORITY_HIGHEST));
-    let before = get();
-    // GetThreadPriority returns i32::MAX on failure, which also skips the raise.
-    if before >= target || !set(target) {
-        return record();
-    }
-    struct Restore<F: Fn()>(F);
-    impl<F: Fn()> Drop for Restore<F> {
-        fn drop(&mut self) {
-            (self.0)();
-        }
-    }
-    let _restore = Restore(|| {
-        if get() == target && !set(before) {
-            static WARNED: OnceLock<()> = OnceLock::new();
-            WARNED.get_or_init(|| tracing::warn!("thread placement: could not restore priority after recording"));
-        }
-    });
-    record()
-}
-
-/// Clamps non-realtime title `SetThreadPriority` requests to [`title_priority_max`]
-/// so high-priority Xbox worker threads cannot starve D3D12/submit threads on 6C/12T,
-/// while ALWAYS preserving `THREAD_PRIORITY_TIME_CRITICAL` (`>= 15`) so the title's
-/// real-time audio mixer never drops below audio priority (fixes v0.5.0 audio crackle).
-pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
-    set_thread_priority(thread, priority, audio_mmcss(), register_pro_audio)
-}
-
-fn set_thread_priority(
-    thread: *mut c_void,
-    priority: i32,
-    mmcss: bool,
-    register: impl FnOnce() -> Option<ProAudio>,
-) -> i32 {
-    use windows_sys::Win32::System::Threading::{GetCurrentThreadId, GetThreadId};
-    let clamped = if priority >= THREAD_PRIORITY_TIME_CRITICAL {
-        priority
-    } else {
-        match title_priority_max() {
-            Some(max_p) if priority > max_p => max_p,
-            _ => priority,
-        }
-    };
-    let result = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, clamped);
-    if result == 0 {
-        return result;
-    }
-    if priority == THREAD_PRIORITY_TIME_CRITICAL {
-        let eco_qos_disabled = disable_thread_power_throttling(thread);
-        if AudioCores::get().overrides_title(mode()) {
-            bind_audio(thread, AudioCores::Primary);
-        }
-        static LOGGED: OnceLock<()> = OnceLock::new();
-        LOGGED.get_or_init(|| {
-            tracing::info!(eco_qos_disabled, mmcss_opt_in = mmcss, "audio: time-critical title thread")
-        });
-    }
-    // Remote raises after title_start and remote lowerings cannot register or
-    // revert MMCSS; both operations must run on the target thread itself.
-    // SAFETY: the host accepted this handle. A failed ID query returns zero.
-    if mmcss && unsafe { GetThreadId(thread) == GetCurrentThreadId() } {
-        if priority < THREAD_PRIORITY_TIME_CRITICAL {
-            if TITLE_ATTEMPTED.replace(false) {
-                if let Some(guard) = TITLE_AUDIO.take() {
-                    drop(guard);
-                    // Re-apply the lowered priority in case MMCSS revert restored TIME_CRITICAL.
-                    let _ = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(
-                        thread, clamped,
-                    );
-                }
-            }
-        } else {
-            ensure_title_audio(priority, register);
-        }
-    }
-    result
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PriorityBoost {
+/// What `LARP_PRIORITY_BOOST` asks for about the title's
+/// `SetProcessPriorityBoost` (the title disables Windows wake boost for the
+/// whole process at startup, which hurts layer threads too): `keep`/`1`/unset
+/// (default ON) ignores disable requests so wake boost stays active; `report`
+/// logs and passes through; `0`/`off` passes through silently.
+#[derive(Clone, Copy, PartialEq)]
+enum Boost {
+    Off,
+    Report,
     Keep,
-    Allow,
-    Title,
 }
 
-fn parse_priority_boost(value: Option<&str>) -> PriorityBoost {
-    let value = value.unwrap_or_default().trim();
-    if value.eq_ignore_ascii_case("title") {
-        PriorityBoost::Title
-    } else if value == "0" || value.eq_ignore_ascii_case("allow") {
-        PriorityBoost::Allow
-    } else {
-        PriorityBoost::Keep
+fn boost_mode() -> Boost {
+    static MODE: OnceLock<Boost> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("LARP_PRIORITY_BOOST").as_deref().map(str::trim) {
+        Err(_) | Ok("1") | Ok("keep") => Boost::Keep,
+        Ok("") | Ok("0") | Ok("off") => Boost::Off,
+        Ok("report") => Boost::Report,
+        Ok(other) => {
+            tracing::warn!("priority boost: LARP_PRIORITY_BOOST={other} is not keep/report/off; off");
+            Boost::Off
+        }
+    })
+}
+
+fn boost_text() -> &'static str {
+    match boost_mode() {
+        Boost::Off => "off",
+        Boost::Report => "report",
+        Boost::Keep => "keep",
     }
 }
 
-fn priority_boost() -> PriorityBoost {
-    static MODE: OnceLock<PriorityBoost> = OnceLock::new();
-    *MODE.get_or_init(|| parse_priority_boost(std::env::var("LARP_PRIORITY_BOOST").ok().as_deref()))
+/// The title's `SetProcessPriorityBoost` calls: all, asking boost off, held.
+static BOOST_CALLS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn boost_now() -> Option<bool> {
+    let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+    let get = host!("kernel32.dll", "GetProcessPriorityBoost": extern "system" fn(*mut c_void, *mut i32) -> i32);
+    let mut disabled = 0i32;
+    (get(process, &mut disabled) != 0).then_some(disabled != 0)
 }
 
-// Serialize registration and Windows writes so a racing creation cannot
-// miss a change or overwrite a newer request. None leaves initial boosts alone.
-struct TitleBoost {
-    disable: Option<bool>,
-    threads: BTreeMap<u32, OwnedHandle>,
-}
-
-static TITLE_BOOST: Mutex<TitleBoost> = Mutex::new(TitleBoost { disable: None, threads: BTreeMap::new() });
-
-impl TitleBoost {
-    fn prune(&mut self) {
-        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-
-        // ExitThread and termination can bypass title_start's normal return.
-        // SAFETY: the registry owns each handle throughout the zero-time wait.
-        self.threads.retain(|_, thread| unsafe { WaitForSingleObject(thread.as_raw_handle(), 0) == WAIT_TIMEOUT });
+fn boost_now_text() -> &'static str {
+    match boost_now() {
+        Some(true) => "off",
+        Some(false) => "on",
+        None => "not told",
     }
 }
 
-fn apply_title_boost(thread: *mut c_void, disable: bool) -> std::io::Result<()> {
-    use windows_sys::Win32::System::Threading::SetThreadPriorityBoost;
-    // SAFETY: a live borrowed handle during registration or an owned duplicate
-    // protected by TITLE_BOOST. Windows never takes ownership.
-    if unsafe { SetThreadPriorityBoost(thread, i32::from(disable)) } == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-fn track_title_thread(thread: *mut c_void) {
-    use windows_sys::Win32::System::Threading::GetThreadId;
-    // SAFETY: either our own pseudo-handle or a newly created suspended
-    // thread, before the caller can close its handle. Only keep a duplicate.
-    let borrowed = unsafe { BorrowedHandle::borrow_raw(thread) };
-    let owned = borrowed.try_clone_to_owned();
-    let mut state = TITLE_BOOST.lock().unwrap_or_else(|e| e.into_inner());
-    state.prune();
-    let update = state.disable.map(|disable| apply_title_boost(thread, disable));
-    let tracked = owned.map(|owned| {
-        // SAFETY: the duplicate is valid and refers to this same thread.
-        let id = unsafe { GetThreadId(owned.as_raw_handle()) };
-        state.threads.insert(id, owned);
-    });
-    drop(state);
-    if let Some(Err(error)) = update {
-        tracing::warn!(%error, "priority boost: title thread update failed");
-    }
-    if let Err(error) = tracked {
-        tracing::warn!(%error, "priority boost: could not track title thread");
-    }
-}
-
-/// Keep the process policy intact in title mode, including on re-enable.
+/// The title's `SetProcessPriorityBoost` (`LARP_PRIORITY_BOOST`).
 pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
-    match priority_boost() {
-        PriorityBoost::Title => {
-            let mut state = TITLE_BOOST.lock().unwrap_or_else(|e| e.into_inner());
-            state.disable = Some(disable != 0);
-            state.prune();
-            let count = state.threads.len();
-            let mut errors = Vec::new();
-            for thread in state.threads.values() {
-                if let Err(error) = apply_title_boost(thread.as_raw_handle(), disable != 0) {
-                    errors.push(error);
-                }
-            }
-            drop(state);
-            if disable != 0 && count > errors.len() {
-                static LOGGED: OnceLock<()> = OnceLock::new();
-                LOGGED.get_or_init(|| {
-                    tracing::info!(
-                        threads = count,
-                        failed = errors.len(),
-                        "priority boost: disabled wake boosts on title threads only (LARP_PRIORITY_BOOST=title)"
-                    )
-                });
-            }
-            for error in errors {
-                tracing::warn!(%error, "priority boost: title thread update failed");
-            }
-            1
-        }
-        PriorityBoost::Keep if disable != 0 => {
-            tracing::debug!("priority boost: kept Windows wake boosts enabled");
-            1
-        }
-        _ => {
-            host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32)(process, disable)
-        }
+    let set = host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32);
+    let mode = boost_mode();
+    if mode == Boost::Off {
+        return set(process, disable);
     }
+    BOOST_CALLS[0].fetch_add(1, Relaxed);
+    if disable != 0 {
+        BOOST_CALLS[1].fetch_add(1, Relaxed);
+    }
+    let own = {
+        let id = host!("kernel32.dll", "GetProcessId": extern "system" fn(*mut c_void) -> u32)(process);
+        id != 0 && id == host!("kernel32.dll", "GetCurrentProcessId": extern "system" fn() -> u32)()
+    };
+    if disable != 0 && mode == Boost::Keep {
+        BOOST_CALLS[2].fetch_add(1, Relaxed);
+        tracing::info!(
+            disable,
+            own_process = own,
+            calls = BOOST_CALLS[0].load(Relaxed),
+            boost_now = boost_now_text(),
+            "priority boost (LARP_PRIORITY_BOOST=keep): title SetProcessPriorityBoost(disable=1) answered done, not passed on"
+        );
+        return 1;
+    }
+    let done = set(process, disable);
+    tracing::info!(
+        disable,
+        own_process = own,
+        done,
+        calls = BOOST_CALLS[0].load(Relaxed),
+        boost_now = boost_now_text(),
+        "priority boost (LARP_PRIORITY_BOOST={}): title SetProcessPriorityBoost passed on",
+        boost_text()
+    );
+    done
+}
+
+fn boost_start() {
+    if boost_mode() == Boost::Off {
+        return;
+    }
+    tracing::info!(
+        "priority boost (LARP_PRIORITY_BOOST={}): {}; process wake boost is {} now",
+        boost_text(),
+        if boost_mode() == Boost::Keep {
+            "keeping Windows wake boost enabled"
+        } else {
+            "counting and passing through title calls"
+        },
+        boost_now_text()
+    );
 }
 
 pub(crate) fn module() -> HleModule {
@@ -1199,421 +1418,29 @@ pub(crate) fn module() -> HleModule {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::{AudioCores, CONSOLE_PROCESSORS, Mode, fastest_mask, largest_cache_mask, select_cores};
-
-    pub(crate) fn frame_counts(physical: usize, smt: bool, efficiency: usize) -> (usize, usize) {
-        let width = if smt { 2 } else { 1 };
-        let mut cores = (0..physical)
-            .map(|i| (1, ((1u64 << width) - 1) << (width * i)))
-            .collect::<Vec<_>>();
-        cores.extend((0..efficiency).map(|i| (0, 1 << (width * physical + i))));
-        let allowed = (1 << (width * physical + efficiency)) - 1;
-        let fast = fastest_mask(&cores).unwrap();
-        let selected = select_cores(&cores, allowed, fast, fast, Mode::Fast);
-        (selected.bound.unwrap_or(allowed as usize).count_ones() as usize, selected.physical)
-    }
+mod tests {
+    use super::{CONSOLE_PROCESSORS, Mode, Placed, largest_cache_mask, placed, placed_spread, placed_title};
 
     #[test]
-    fn audio_cores_mode_parsing_defaults_to_fast() {
-        for value in [None, Some("fast"), Some("invalid")] {
-            assert_eq!(AudioCores::parse(value), AudioCores::Fast);
-        }
-        assert_eq!(AudioCores::parse(Some(" primary ")), AudioCores::Primary);
-        assert_eq!(AudioCores::parse(Some("all")), AudioCores::All);
-    }
-
-    #[test]
-    fn unknown_topology_estimates_smt_without_overriding_known_core_counts() {
-        assert_eq!(super::physical_or_estimate(0, 16), 8);
-        assert_eq!(super::physical_or_estimate(0, 1), 1);
-        assert_eq!(super::physical_or_estimate(0, 0), 1);
-        assert_eq!(super::physical_or_estimate(16, 16), 16);
-    }
-
-    #[test]
-    fn primary_audio_preserves_translated_title_masks() {
-        assert!(!AudioCores::Primary.overrides_title(Mode::Title));
-        assert!(AudioCores::Primary.overrides_title(Mode::Fast));
-        assert!(!AudioCores::All.overrides_title(Mode::Fast));
-    }
-
-    #[test]
-    fn primary_mask_extracts_one_logical_cpu_per_physical_fast_core() {
-        let uniform: Vec<_> = (0..8).map(|i| (1, 3u64 << (2 * i))).collect();
-        let mut hybrid = uniform[..6].to_vec();
-        hybrid.extend((12..20).map(|i| (0, 1 << i)));
-        let plain: Vec<_> = (0..8).map(|i| (0, 1 << i)).collect();
-        for (cores, allowed, fast, primary, physical) in [
-            (&uniform, 0xffff, None, Some(0x5555), 8),
-            (&hybrid, 0xfffff, Some(0x0fff), Some(0x0555), 6),
-            (&plain, 0xff, None, None, 8),
-            (&uniform, 0x0002, None, None, 1),
-            (&uniform, 0x000e, None, Some(0x0006), 2),
-            (&hybrid, 0xff002, Some(2), Some(2), 1),
-        ] {
-            let mask = fastest_mask(cores).unwrap();
-            let selected = select_cores(cores, allowed, mask, mask, Mode::Fast);
-            assert_eq!(selected.physical, physical);
-            assert_eq!(AudioCores::Fast.mask(selected), fast);
-            assert_eq!(AudioCores::Primary.mask(selected), primary);
-            assert_eq!(AudioCores::All.mask(selected), None);
-            let global = select_cores(cores, allowed, mask, mask, Mode::Primary);
-            assert_eq!(global.bound, primary);
-            assert_eq!(AudioCores::Fast.mask(global), primary);
-            assert_eq!(AudioCores::All.mask(global), None);
-        }
-        assert_eq!(AudioCores::Primary.mask(Default::default()), None);
-    }
-
-    #[test]
-    fn title_audio_registers_once_and_reverts_only_successful_registrations() {
-        use super::{ProAudio, TITLE_AUDIO, ensure_title_audio};
-        use std::ffi::c_void;
-        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-        static REVERTS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "system" fn revert(_: *mut c_void) -> i32 {
-            REVERTS.fetch_add(1, Relaxed);
-            1
-        }
-        for success in [false, true] {
-            std::thread::spawn(move || {
-                for priority in [2, i32::MAX] {
-                    ensure_title_audio(priority, || panic!("unexpected registration"));
-                }
-                let mut attempts = 0;
-                for _ in 0..3 {
-                    ensure_title_audio(15, || {
-                        attempts += 1;
-                        success.then(|| ProAudio { handle: std::ptr::dangling_mut(), revert })
-                    });
-                }
-                assert_eq!(attempts, 1);
-                assert_eq!(REVERTS.load(Relaxed), 0);
-                drop(TITLE_AUDIO.take());
-            }).join().unwrap();
-            assert_eq!(REVERTS.load(Relaxed), usize::from(success));
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn title_audio_mmcss_reverts_on_self_demotion_and_can_register_again() {
-        use super::{ProAudio, THREAD_PRIORITY_TIME_CRITICAL, TITLE_ATTEMPTED, current_thread, set_thread_priority};
-        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-        static REVERTS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "system" fn revert(_: *mut std::ffi::c_void) -> i32 {
-            REVERTS.fetch_add(1, Relaxed);
-            1
-        }
-
-        // Use real Windows priority changes on a disposable thread. Only the
-        // AVRT calls are simulated so the test also runs without the service.
-        std::thread::spawn(|| {
-            let thread = current_thread();
-            let set = |priority, enabled| {
-                set_thread_priority(thread, priority, enabled, || {
-                    assert!(enabled);
-                    assert_eq!(priority, THREAD_PRIORITY_TIME_CRITICAL);
-                    Some(ProAudio { handle: std::ptr::dangling_mut(), revert })
-                })
-            };
-            for (enabled, before) in [(false, 0), (true, 0), (true, 1)] {
-                assert_ne!(set(THREAD_PRIORITY_TIME_CRITICAL, enabled), 0);
-                assert_eq!(TITLE_ATTEMPTED.get(), enabled);
-                assert_eq!(REVERTS.load(Relaxed), before);
-                assert_ne!(set(0, enabled), 0);
-                assert!(!TITLE_ATTEMPTED.get());
-                assert_eq!(REVERTS.load(Relaxed), before + usize::from(enabled));
+    fn wrapped_defaults_never_reach_the_host_or_console_remapper() {
+        for mode in [Mode::Title, Mode::Spread] {
+            for (lps, mask) in [(32, 0), (33, 1), (48, 0), (48, 0xffff), (63, 0x7fff_ffff), (64, 0)] {
+                assert_eq!(placed(mode, mask, lps), Placed::Dropped, "{mode:?} {lps} LPs");
             }
-        }).join().unwrap();
-        assert_eq!(REVERTS.load(Relaxed), 2);
+            assert_eq!(placed(mode, 0xffff, 16), Placed::AsItIs);
+            assert_eq!(placed(mode, 0, 16), Placed::AsItIs);
+            assert_eq!(placed(mode, 0xffff, 32), Placed::AsItIs);
+        }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn suspended_title_audio_registers_on_the_target_before_its_first_instruction() {
-        use std::ptr::{null, null_mut};
-        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-        use windows_sys::Win32::System::Threading::{GetExitCodeThread, ResumeThread, WaitForSingleObject};
-
-        extern "system" fn entry(_: *mut std::ffi::c_void) -> u32 {
-            u32::from(super::TITLE_ATTEMPTED.get())
-        }
-
-        // Each process reads the opt-in once. Exercise all settings without
-        // changing the environment under other tests.
-        let Ok(expected) = std::env::var("VODKA_TEST_AUDIO_MMCSS") else {
-            for value in [None, Some("0"), Some("1")] {
-                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-                child.args(["--exact", std::thread::current().name().unwrap()])
-                    .env("VODKA_TEST_AUDIO_MMCSS", value.unwrap_or("0"))
-                    .env_remove("LARP_AUDIO_MMCSS");
-                if let Some(value) = value {
-                    child.env("LARP_AUDIO_MMCSS", value);
-                }
-                let output = child.output().unwrap();
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(
-                    output.status.success() && stdout.contains("1 passed;"),
-                    "{stdout}{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+    fn explicit_console_masks_still_use_each_modes_mapping() {
+        for lps in [32, 48] {
+            for mask in [0x1f00, 0x04] {
+                assert_eq!(placed(Mode::Title, mask, lps), placed_title(mask));
+                assert_eq!(placed(Mode::Spread, mask, lps), placed_spread(mask));
             }
-            return;
-        };
-        for priority in [0, super::THREAD_PRIORITY_TIME_CRITICAL] {
-            let thread = super::CreateThread(
-                null(), 0, entry as *const _, null_mut(), super::CREATE_SUSPENDED, null_mut(),
-            );
-            assert!(!thread.is_null());
-            let set = super::SetThreadPriority(thread, priority);
-            let mut attempted = 0;
-            // SAFETY: this test owns the handle. The entry uses no borrowed data
-            // and returns whether it attempted MMCSS, independent of OS support.
-            let (resumed, wait, read) = unsafe {
-                let resumed = ResumeThread(thread);
-                let wait = WaitForSingleObject(thread, 5000);
-                let read = GetExitCodeThread(thread, &mut attempted);
-                CloseHandle(thread);
-                (resumed, wait, read)
-            };
-            assert_ne!(set, 0);
-            assert_eq!(resumed, 1);
-            assert_eq!(wait, WAIT_OBJECT_0);
-            assert_ne!(read, 0);
-            assert_eq!(attempted, u32::from(expected == "1" && priority == super::THREAD_PRIORITY_TIME_CRITICAL));
-            assert!(!super::TITLE_ATTEMPTED.get());
         }
-    }
-
-    #[test]
-    fn priority_boost_modes_preserve_keep_and_allow() {
-        use super::{PriorityBoost, parse_priority_boost};
-        for value in [None, Some("1"), Some(" keep "), Some(" OFF "), Some(""), Some("unknown")] {
-            assert_eq!(parse_priority_boost(value), PriorityBoost::Keep);
-        }
-        for value in ["0", "allow"] {
-            assert_eq!(parse_priority_boost(Some(value)), PriorityBoost::Allow);
-        }
-        assert_eq!(parse_priority_boost(Some(" Title ")), PriorityBoost::Title);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn wake_boost_requests_reach_only_the_selected_threads() {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use std::ptr::{null, null_mut};
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentProcess, GetExitCodeThread, GetProcessPriorityBoost, GetThreadPriorityBoost,
-            ResumeThread, SetProcessPriorityBoost, WaitForSingleObject,
-        };
-
-        // Isolate the cached mode and real process-wide policy from other tests.
-        let Ok(mode) = std::env::var("VODKA_TEST_PRIORITY_BOOST") else {
-            for value in ["default", "off", "0", "title"] {
-                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-                child.args(["--exact", std::thread::current().name().unwrap()])
-                    .env("VODKA_TEST_PRIORITY_BOOST", value)
-                    .env("LARP_CORES", "free")
-                    .env_remove("LARP_PRIORITY_BOOST");
-                if value != "default" {
-                    child.env("LARP_PRIORITY_BOOST", value);
-                }
-                let output = child.output().unwrap();
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(
-                    output.status.success() && stdout.contains("1 passed;"),
-                    "{value}: {stdout}{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            return;
-        };
-
-        fn disabled(thread: *mut std::ffi::c_void) -> bool {
-            let mut value = 0;
-            // SAFETY: the test keeps the queried thread handle valid.
-            assert_ne!(unsafe { GetThreadPriorityBoost(thread, &mut value) }, 0);
-            value != 0
-        }
-
-        extern "system" fn entry(_: *mut std::ffi::c_void) -> u32 {
-            let mut value = 0;
-            // SAFETY: our own thread and a writable result.
-            if unsafe { GetThreadPriorityBoost(super::current_thread(), &mut value) } == 0 {
-                return 2;
-            }
-            u32::from(value != 0)
-        }
-
-        fn worker(flags: u32) -> OwnedHandle {
-            let thread = super::CreateThread(null(), 0, entry as *const _, null_mut(), flags, null_mut());
-            assert!(!thread.is_null());
-            // SAFETY: the successful creation transfers a fresh handle to us.
-            unsafe { OwnedHandle::from_raw_handle(thread) }
-        }
-
-        fn join(thread: OwnedHandle, expected: bool) {
-            let mut result = 0;
-            // SAFETY: we own the handle until the query completes.
-            unsafe {
-                assert_eq!(WaitForSingleObject(thread.as_raw_handle(), 5000), WAIT_OBJECT_0);
-                assert_ne!(GetExitCodeThread(thread.as_raw_handle(), &mut result), 0);
-            }
-            assert_eq!(result, u32::from(expected));
-        }
-
-        // SAFETY: establish a known baseline in this disposable child only.
-        let process = unsafe { GetCurrentProcess() };
-        assert_ne!(unsafe { SetProcessPriorityBoost(process, 0) }, 0);
-        let process_disabled = || {
-            let mut value = 0;
-            // SAFETY: this process and a writable result.
-            assert_ne!(unsafe { GetProcessPriorityBoost(process, &mut value) }, 0);
-            value != 0
-        };
-        super::title_main_thread();
-        let early = worker(super::CREATE_SUSPENDED);
-        assert!(!disabled(early.as_raw_handle()));
-        // Close the title's original handle before the hook runs.
-        let retained = early.try_clone().unwrap();
-        drop(early);
-        assert_ne!(super::SetProcessPriorityBoost(process, 1), 0);
-        assert_eq!(process_disabled(), mode == "0");
-        if mode != "0" {
-            let title = mode == "title";
-            assert_eq!(disabled(super::current_thread()), title);
-            assert_eq!(disabled(retained.as_raw_handle()), title);
-            join(worker(0), title);
-            std::thread::spawn(|| {
-                super::title_thread();
-                assert!(!disabled(super::current_thread()));
-            }).join().unwrap();
-        }
-        let late = worker(super::CREATE_SUSPENDED);
-        if mode == "title" {
-            assert!(disabled(late.as_raw_handle()));
-        }
-        assert_ne!(super::SetProcessPriorityBoost(process, 0), 0);
-        assert!(!process_disabled());
-        assert!(!disabled(super::current_thread()));
-        for thread in [retained, late] {
-            assert!(!disabled(thread.as_raw_handle()));
-            // SAFETY: the test owns this suspended thread's handle.
-            assert_eq!(unsafe { ResumeThread(thread.as_raw_handle()) }, 1);
-            join(thread, false);
-        }
-        join(worker(0), false);
-        if mode == "title" {
-            // ExitThread bypasses title_start's normal deregistration. The
-            // next creation must prune its signalled handle, even without
-            // another process policy request.
-            extern "system" fn exit_early(_: *mut std::ffi::c_void) -> u32 {
-                // SAFETY: exit only this disposable worker, with no live guards.
-                unsafe { windows_sys::Win32::System::Threading::ExitThread(0) }
-            }
-            let thread = super::CreateThread(null(), 0, exit_early as *const _, null_mut(), 0, null_mut());
-            assert!(!thread.is_null());
-            // SAFETY: the successful creation transfers a fresh handle to us.
-            join(unsafe { OwnedHandle::from_raw_handle(thread) }, false);
-            assert_eq!(super::TITLE_BOOST.lock().unwrap().threads.len(), 2);
-            join(worker(0), false);
-            assert_eq!(super::TITLE_BOOST.lock().unwrap().threads.len(), 1);
-
-            // A host policy change must survive the title's re-enable request.
-            // SAFETY: this test runs alone in a disposable child process.
-            assert_ne!(unsafe { SetProcessPriorityBoost(process, 1) }, 0);
-            assert_ne!(super::SetProcessPriorityBoost(process, 0), 0);
-            assert!(process_disabled());
-            assert!(!disabled(super::current_thread()));
-        }
-        let state = super::TITLE_BOOST.lock().unwrap();
-        assert_eq!(state.disable, (mode == "title").then_some(false));
-        assert_eq!(state.threads.len(), usize::from(mode == "title"));
-    }
-
-    #[test]
-    fn recording_priority_and_audio_mmcss_require_explicit_opt_in() {
-        for value in [None, Some("0"), Some("off"), Some("false"), Some("other")] {
-            assert!(!super::priority_opt_in(value));
-        }
-        for value in [" 1 ", "ON", "true"] {
-            assert!(super::priority_opt_in(Some(value)));
-        }
-    }
-
-    #[test]
-    fn recording_priority_respects_title_cap_and_restores_after_nested_phases() {
-        use std::cell::Cell;
-        for (cap, expected) in [(None, 2), (Some(15), 2), (Some(1), 1), (Some(0), 0), (Some(-2), -2)] {
-            let priority = Cell::new(-2);
-            let writes = Cell::new(0);
-            let get = || priority.get();
-            let set = |p| {
-                priority.set(p);
-                writes.set(writes.get() + 1);
-                true
-            };
-            let result = super::record_at_priority(cap, get, set, || {
-                assert_eq!(get(), expected);
-                let nested = super::record_at_priority(cap, get, set, get);
-                assert_eq!(get(), expected);
-                nested
-            });
-            assert_eq!(result, expected);
-            assert_eq!(get(), -2);
-            assert_eq!(writes.get(), if expected == -2 { 0 } else { 2 });
-        }
-    }
-
-    #[test]
-    fn recording_priority_leaves_higher_priorities_and_failed_calls_alone() {
-        for existing in [2, 15, i32::MAX] {
-            let result = super::record_at_priority(None, || existing, |_| panic!("unexpected write"), || 42);
-            assert_eq!(result, 42);
-        }
-        let result = super::record_at_priority(
-            None,
-            || 0,
-            |p| {
-                assert_eq!(p, 2);
-                false
-            },
-            || 42,
-        );
-        assert_eq!(result, 42);
-    }
-
-    #[test]
-    fn recording_priority_preserves_a_change_during_the_phase() {
-        use std::cell::Cell;
-        for changed in [-1, 1, 15, i32::MAX] {
-            let priority = Cell::new(0);
-            super::record_at_priority(
-                None,
-                || priority.get(),
-                |p| {
-                    priority.set(p);
-                    true
-                },
-                || {
-                    assert_eq!(priority.get(), 2);
-                    priority.set(changed);
-                },
-            );
-            assert_eq!(priority.get(), changed);
-        }
-    }
-
-    #[test]
-    fn background_affinity_respects_classes_and_process_restrictions() {
-        assert_eq!(super::spare_cores(0xffff, 0x0fff), 0xf000);
-        assert_eq!(super::spare_cores(0x7fff, 0x0fff), 0);
-        assert_eq!(super::spare_cores(0xffff, 0xffff), 0);
-        assert_eq!(super::spare_cores(0xf001, 0x0fff), 0);
     }
 
     #[test]
@@ -1692,5 +1519,594 @@ pub(crate) mod tests {
     #[test]
     fn no_l3_cache_data_returns_an_empty_mask() {
         assert_eq!(largest_cache_mask(&[], u64::MAX), 0);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn mxcsr() -> u32 {
+        let mut csr = 0u32;
+        // SAFETY: reads this thread's SSE control word.
+        unsafe { std::arch::asm!("stmxcsr [{}]", in(reg) &raw mut csr, options(nostack)) };
+        csr
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    extern "system" fn report_mxcsr(out: *mut std::ffi::c_void) -> u32 {
+        let tiny = std::hint::black_box(f32::from_bits(1));
+        // SAFETY: test passes a `[u32; 2]` that outlives the thread.
+        unsafe { out.cast::<[u32; 2]>().write([mxcsr(), (tiny * std::hint::black_box(1.0f32)).to_bits()]) };
+        7
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn ftz_daz_flushes_denormals() {
+        let seen = std::thread::spawn(|| {
+            super::set_ftz_daz();
+            let mut seen = [0u32; 2];
+            report_mxcsr((&raw mut seen).cast());
+            seen
+        })
+        .join()
+        .unwrap();
+        assert_eq!(seen[0] & super::FTZ_DAZ, super::FTZ_DAZ, "mxcsr {:#x}", seen[0]);
+        assert_eq!(seen[1], 0, "the denormal was kept");
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn title_threads_start_with_ftz_daz() {
+        let mut seen = [0u32; 2];
+        let thread = super::CreateThread(
+            std::ptr::null(),
+            0,
+            report_mxcsr as *const std::ffi::c_void,
+            (&raw mut seen).cast(),
+            0,
+            std::ptr::null_mut(),
+        );
+        assert!(!thread.is_null());
+        let wait = super::host!("kernel32.dll", "WaitForSingleObject": extern "system" fn(*mut std::ffi::c_void, u32) -> u32);
+        let code = super::host!("kernel32.dll", "GetExitCodeThread": extern "system" fn(*mut std::ffi::c_void, *mut u32) -> i32);
+        assert_eq!(wait(thread, 10_000), 0);
+        let mut exit = 0;
+        assert!(code(thread, &mut exit) != 0);
+        assert_eq!(exit, 7);
+        if super::flush_denormals() {
+            assert_eq!(seen[0] & super::FTZ_DAZ, super::FTZ_DAZ, "mxcsr {:#x}", seen[0]);
+        }
+        super::host!("kernel32.dll", "CloseHandle": extern "system" fn(*mut std::ffi::c_void) -> i32)(thread);
+    }
+}
+
+/// Parses `LARP_DPC_SHIELD` (default OFF; `1`/`on`/`true`/`yes` enables decoupled
+/// core-0 exclusion for render/submit/frame-critical threads without requiring `LARP_PLACEMENT=1`).
+fn parse_dpc_shield(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v == "1"
+            || v.eq_ignore_ascii_case("on")
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn dpc_shield_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_dpc_shield(std::env::var("LARP_DPC_SHIELD").ok().as_deref());
+        if !on {
+            tracing::info!(
+                enabled = false,
+                "thread placement: LARP_DPC_SHIELD off (default)"
+            );
+        }
+        on
+    })
+}
+
+/// Computes the core-0-excluded bitmask from per-core `(efficiency_class, lp_mask)`
+/// entries, `better_mask` (subset of `allowed`), and `allowed`.
+/// Returns `Some(shielded_mask)` iff there are `>= 4` better physical cores,
+/// core 0 is among them, and removing core 0 leaves a non-empty mask.
+fn compute_dpc_shield_mask(
+    cores: &[(u8, u64)],
+    better_mask: u64,
+    allowed: u64,
+) -> Option<(u64, u64)> {
+    let effective = better_mask & allowed;
+    let core0_mask = cores
+        .iter()
+        .find(|&&(_, m)| (m & 1) != 0)
+        .map(|&(_, m)| m)
+        .unwrap_or(1);
+    if (effective & core0_mask) == 0 {
+        return None;
+    }
+    let better_phys_cores = cores
+        .iter()
+        .filter(|&&(_, m)| (m & effective) != 0)
+        .count();
+    if better_phys_cores < 4 {
+        return None;
+    }
+    let shielded = effective & !core0_mask;
+    (shielded != 0).then_some((core0_mask, shielded))
+}
+
+/// Decoupled `LARP_DPC_SHIELD=1` core-0-excluded mask for frame-critical threads
+/// (works independently without requiring `LARP_PLACEMENT=1`).
+fn dpc_shield_mask() -> Option<usize> {
+    static MASK: OnceLock<Option<usize>> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        if !dpc_shield_enabled() {
+            return None;
+        }
+        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+        let (mut allowed, mut system) = (0usize, 0usize);
+        if get(process, &mut allowed, &mut system) == 0 {
+            tracing::warn!("thread placement: LARP_DPC_SHIELD=1 could not query process affinity; skipped");
+            return None;
+        }
+        let Ok(cores) = classed_cores() else {
+            tracing::info!(
+                "thread placement: LARP_DPC_SHIELD on but not applied (host core topology unavailable); every thread stays where the OS puts it"
+            );
+            return None;
+        };
+        let better_mask = better().unwrap_or(allowed as u64);
+        let Some((core0, shielded)) = compute_dpc_shield_mask(&cores, better_mask, allowed as u64) else {
+            tracing::info!(
+                "thread placement: LARP_DPC_SHIELD on but not applied (fewer than 4 better cores, or core 0 is none of them); every thread stays where the OS puts it"
+            );
+            return None;
+        };
+        tracing::info!(
+            core0 = listed(core0),
+            shielded = listed(shielded),
+            "thread placement: LARP_DPC_SHIELD=1 active (decoupled); only render, submit and frame-critical threads leave core 0"
+        );
+        Some(shielded as usize)
+    })
+}
+
+/// Applies `shielded_mask` to a frame-critical thread (`Render`, submit, present).
+/// Uses `larp_core`'s validated live CPU-set path, intersecting with any active
+/// hybrid Tier A mask and existing thread/process restrictions so the shield
+/// never widens a tier or overrides user affinity. Falls back to hard affinity
+/// only on non-hybrid pre-Win10 hosts where CPU-set APIs are unsupported.
+fn apply_dpc_shield(thread: *mut c_void, shielded_mask: usize) {
+    let plan = placement_plan();
+    let target = match plan {
+        PlacementPlan::HybridSoft { tier_a, .. } if tier_a != 0 => (shielded_mask as u64) & tier_a,
+        PlacementPlan::NoLpe { non_lpe_mask, .. } if non_lpe_mask != 0 => (shielded_mask as u64) & non_lpe_mask,
+        _ => shielded_mask as u64,
+    };
+    if target == 0 {
+        return;
+    }
+    // The hybrid frame set keeps parked siblings eligible for later work.
+    let hybrid = matches!(plan, PlacementPlan::HybridSoft { .. } | PlacementPlan::NoLpe { .. });
+    match apply_soft_cpuset_mask_to_thread(thread, "dpc-shield", target, hybrid) {
+        PlacementOutcome::Applied | PlacementOutcome::TemporarilyIneligible => {}
+        PlacementOutcome::Unsupported | PlacementOutcome::ApiError => {
+            if !hybrid {
+                let effective = larp_core::thread_policy::query_thread_hard_affinity(thread)
+                    .map_or(target, |cur| cur & target);
+                if effective != 0 {
+                    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
+                    let _ = set(thread, effective as usize);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod relay_priority_tests {
+    use super::*;
+
+    #[test]
+    fn only_relay_and_land_are_raised_and_never_lowered() {
+        for name in ["larp-relay", "larp-land"] {
+            assert_eq!(raised_frame_thread_priority(Some(name), 0), Some(THREAD_PRIORITY_ABOVE_NORMAL));
+            assert_eq!(raised_frame_thread_priority(Some(name), -2), Some(THREAD_PRIORITY_ABOVE_NORMAL));
+            assert_eq!(raised_frame_thread_priority(Some(name), 1), None);
+            assert_eq!(raised_frame_thread_priority(Some(name), 2), None);
+            assert_eq!(raised_frame_thread_priority(Some(name), 15), None);
+            assert_eq!(raised_frame_thread_priority(Some(name), THREAD_PRIORITY_ERROR_RETURN), None);
+        }
+        for name in [None, Some("larp-late-wait"), Some("larp-relayx"), Some("larp-mip-sent"), Some("")] {
+            assert_eq!(raised_frame_thread_priority(name, 0), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn named_submission_threads_run_above_normal_without_mmcss() {
+        let priority_after_start = |name: &str| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(|| {
+                    let thread = current_thread();
+                    raise_relay_and_land(thread);
+                    host!("kernel32.dll", "GetThreadPriority": extern "system" fn(*mut c_void) -> i32)(thread)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        assert_eq!(priority_after_start("larp-relay"), THREAD_PRIORITY_ABOVE_NORMAL);
+        assert_eq!(priority_after_start("larp-land"), THREAD_PRIORITY_ABOVE_NORMAL);
+        assert_eq!(priority_after_start("larp-late-wait"), 0);
+    }
+}
+
+#[cfg(test)]
+mod job_priority_tests {
+    use super::*;
+
+    #[test]
+    fn job_priority_defaults_to_normal_and_follows_the_requested_level() {
+        for (raw, priority) in [
+            (None, 0),
+            (Some(""), 0),
+            (Some("high"), 0),
+            (Some("-1"), -1),
+            (Some("0"), 0),
+            (Some(" 1 "), 1),
+            (Some("2"), 2),
+        ] {
+            assert_eq!(parse_job_priority(raw), priority, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_priority_policy_applies_only_when_asked_for() {
+        for raw in [None, Some(""), Some("0"), Some("off"), Some("3"), Some("no")] {
+            assert_eq!(PriorityPolicy::parse(raw), PriorityPolicy::Stock, "{raw:?}");
+        }
+        for raw in ["1", " ON ", "true", "yes"] {
+            assert_eq!(PriorityPolicy::parse(Some(raw)), PriorityPolicy::SimFirst, "{raw}");
+        }
+        assert_eq!(PriorityPolicy::parse(Some(" 2 ")), PriorityPolicy::SimBesideRecorders);
+    }
+
+    fn priorities_before_the_title_policy(rva: usize, requested: i32, job_priority: i32) -> i32 {
+        match rva {
+            0x25a_56f0 if requested < 1 => 1,
+            0x43c_4140 | 0x23c_efb0 | 0x23c_efe0 if requested < 2 => 2,
+            0x221_c1f0 if requested == 2 => job_priority,
+            _ => requested,
+        }
+    }
+
+    #[test]
+    fn without_the_title_policy_every_thread_is_scheduled_as_before() {
+        for rva in [0x25a_56f0, 0x43c_4140, 0x23c_efb0, 0x23c_efe0, 0x221_c1f0, 0x1234] {
+            for requested in [-15, -2, -1, 0, 1, 2, 15] {
+                for job_priority in [-1, 0, 1, 2] {
+                    assert_eq!(
+                        scheduled_priority(rva, requested, PriorityPolicy::Stock, job_priority),
+                        priorities_before_the_title_policy(rva, requested, job_priority),
+                        "{rva:#x} asks {requested}, jobs at {job_priority}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_title_policy_keeps_sim_above_render_above_recorders() {
+        for job_priority in [-1, 0, 1] {
+            let scheduled = |rva, requested| scheduled_priority(rva, requested, PriorityPolicy::SimFirst, job_priority);
+            assert_eq!(scheduled(0x221_c1f0, 2), 2, "sim");
+            assert_eq!(scheduled(0x23c_efb0, 1), 1, "render");
+            assert_eq!(scheduled(0x23c_efe0, 1), 1, "render");
+            assert_eq!(scheduled(0x43c_4140, 0), 0, "recorder");
+            assert_eq!(scheduled(0x43c_4140, -1), 0, "a recorder never drops below normal");
+            assert_eq!(scheduled(0x25a_56f0, 0), 1, "audio timer");
+            assert_eq!(scheduled(0x221_c1f0, 15), 15, "mixer");
+        }
+    }
+
+    #[test]
+    fn the_peer_policy_runs_sim_beside_recorders_below_render() {
+        for job_priority in [-1, 0, 1] {
+            let scheduled =
+                |rva, requested| scheduled_priority(rva, requested, PriorityPolicy::SimBesideRecorders, job_priority);
+            assert_eq!(scheduled(0x221_c1f0, 2), 1, "sim");
+            assert_eq!(scheduled(0x43c_4140, 0), 1, "recorder");
+            assert_eq!(scheduled(0x23c_efb0, 1), 2, "render");
+            assert_eq!(scheduled(0x23c_efe0, 1), 2, "render");
+            assert_eq!(scheduled(0x25a_56f0, 0), 1, "audio timer");
+            assert_eq!(scheduled(0x221_c1f0, 15), 15, "mixer");
+        }
+    }
+}
+
+#[cfg(test)]
+mod dpc_shield_tests {
+    use super::*;
+
+    #[test]
+    fn dpc_shield_defaults_off_and_parses_values() {
+        assert!(!parse_dpc_shield(None));
+        for off in ["", "0", "off", "false", "no"] {
+            assert!(!parse_dpc_shield(Some(off)), "{off}");
+        }
+        for on in ["1", " 1 ", "on", "true", "YES"] {
+            assert!(parse_dpc_shield(Some(on)), "{on}");
+        }
+    }
+
+    #[test]
+    fn dpc_shield_excludes_core0_smt_pair_on_8c16t_zen5() {
+        // 8 physical cores x 2 SMT threads = 16 LPs (0xFFFF), core 0 = LP 0 & LP 1 (0x0003).
+        let cores: Vec<(u8, u64)> = (0..8).map(|c| (0u8, 0b11u64 << (c * 2))).collect();
+        let (core0, shielded) = compute_dpc_shield_mask(&cores, 0xFFFF, 0xFFFF).unwrap();
+        assert_eq!(core0, 0x0003);
+        assert_eq!(shielded, 0xFFFC);
+    }
+
+    #[test]
+    fn dpc_shield_refuses_fewer_than_4_cores_or_core0_outside_better() {
+        let small: Vec<(u8, u64)> = (0..3).map(|c| (0u8, 0b11u64 << (c * 2))).collect();
+        assert_eq!(compute_dpc_shield_mask(&small, 0x3F, 0x3F), None);
+
+        // Dual-CCD where better mask is CCD1 (bits 16..31) — core 0 is already excluded!
+        let dual: Vec<(u8, u64)> = (0..16).map(|c| (0u8, 0b11u64 << (c * 2))).collect();
+        assert_eq!(compute_dpc_shield_mask(&dual, 0xFFFF_0000, 0xFFFF_FFFF), None);
+    }
+
+    #[test]
+    fn cores_mode_defaults_to_auto_and_parses_no_lpe_and_explicit_modes() {
+        assert_eq!(parse_mode(None), Mode::Auto);
+        assert_eq!(parse_mode(Some("")), Mode::Auto);
+        assert_eq!(parse_mode(Some("fast")), Mode::Fast);
+        assert_eq!(parse_mode(Some("no-lpe")), Mode::NoLpe);
+        assert_eq!(parse_mode(Some(" nolpe ")), Mode::NoLpe);
+        assert_eq!(parse_mode(Some("no_lpe")), Mode::NoLpe);
+        assert_eq!(parse_mode(Some("hybrid")), Mode::Auto);
+        assert_eq!(parse_mode(Some(" tiers ")), Mode::Tiers);
+        assert_eq!(parse_mode(Some("title")), Mode::Title);
+        assert_eq!(parse_mode(Some("spread")), Mode::Spread);
+        assert_eq!(parse_mode(Some("free")), Mode::Free);
+    }
+
+    #[test]
+    fn fast_placement_matches_shipping_cpu_topologies() {
+        // name, P or CCD0 physical cores, threads per core, E cores,
+        // second CCD cores, first L3 MiB, expected hard mask (0 for none), workers.
+        let cases = [
+            ("12600KF", 6, 2, 4, 0, 20, 0, 8),
+            ("13600K / 14600KF", 6, 2, 8, 0, 24, 0, 8),
+            ("13900K / 14900K", 8, 2, 16, 0, 36, 0x0000_ffff, 8),
+            ("285K", 8, 1, 16, 0, 36, 0, 8),
+            ("5800X", 8, 2, 0, 0, 32, 0, 8),
+            ("5700X3D / 7800X3D / 9800X3D / 9850X3D", 8, 2, 0, 0, 96, 0, 8),
+            ("5900X / 7900X / 9900X", 6, 2, 0, 6, 32, 0, 8),
+            ("7900X3D / 9900X3D", 6, 2, 0, 6, 96, 0, 8),
+            ("7950X3D / 9950X3D", 8, 2, 0, 8, 96, 0x0000_ffff, 8),
+            ("5600X / 7600X / 12400F", 6, 2, 0, 0, 32, 0, 8),
+        ];
+        for (name, first, smt, e_cores, second, l3, hard_mask, workers) in cases {
+            let first_lps = first * smt;
+            let total = first_lps + e_cores + second * smt;
+            let allowed = (1u64 << total) - 1;
+            let first_mask = (1u64 << first_lps) - 1;
+            let mut cores: Vec<_> = (0..first + second)
+                .map(|i| (u8::from(e_cores != 0), ((1u64 << smt) - 1) << (i * smt)))
+                .collect();
+            cores.extend((first_lps..first_lps + e_cores).map(|lp| (0, 1u64 << lp)));
+            let caches = if second == 0 {
+                vec![(l3 << 20, allowed)]
+            } else {
+                vec![(l3 << 20, first_mask), (32 << 20, allowed & !first_mask)]
+            };
+            let topology = HybridTopology::from_masks(&cores, &caches, allowed).unwrap();
+            let expected_plan = if hard_mask == 0 {
+                PlacementPlan::None
+            } else {
+                PlacementPlan::HardAffinity(hard_mask)
+            };
+            assert_eq!(
+                choose_placement_plan(Mode::Fast, &cores, &caches, allowed),
+                expected_plan,
+                "{name}"
+            );
+            assert_eq!(larp_core::thread_policy::recommended_subrender_workers(total), workers, "{name}");
+            let expected_tiers = match (hard_mask != 0, e_cores) {
+                (_, 0) => expected_plan,
+                (false, _) => PlacementPlan::None,
+                (true, _) => PlacementPlan::HybridSoft {
+                    tier_a: first_mask,
+                    tier_b: allowed,
+                    tier_c: allowed & !first_mask,
+                    ring_e_mask: allowed & !first_mask,
+                    lpe_mask: 0,
+                    p_count: first_lps,
+                    ring_e_count: e_cores,
+                    lpe_count: 0,
+                },
+            };
+            assert_eq!(
+                choose_placement_plan(Mode::Tiers, &cores, &caches, allowed),
+                expected_tiers,
+                "{name}"
+            );
+            if e_cores != 0 {
+                assert_eq!(topology.p_mask, first_mask, "{name}");
+                assert_eq!(
+                    topology.tier_mask(HybridTier::TierA),
+                    if hard_mask == 0 { allowed } else { first_mask },
+                    "{name}"
+                );
+                assert_eq!(topology.tier_mask(HybridTier::TierB), allowed, "{name}");
+                assert_eq!(topology.tier_mask(HybridTier::TierC), allowed & !first_mask, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_hybrid_placement_counts_only_allowed_processors() {
+        let p_mask = 0xffff;
+        let mut cores: Vec<_> = (0..8).map(|i| (1, 0b11u64 << (2 * i))).collect();
+        cores.push((0, 1 << 16));
+        let allowed = p_mask | (1 << 16);
+        assert_eq!(
+            choose_placement_plan(Mode::Fast, &cores, &[], allowed & !0b11),
+            PlacementPlan::HardAffinity(p_mask & !0b11)
+        );
+        assert_eq!(choose_placement_plan(Mode::Fast, &cores, &[], allowed & !0b111), PlacementPlan::None);
+        assert_eq!(choose_placement_plan(Mode::Fast, &cores, &[], p_mask), PlacementPlan::None);
+    }
+
+    #[test]
+    fn only_tiers_excludes_lpe_on_an_undersized_hybrid() {
+        // 185H: 6P/12T, 8 ring E and two L3-less LP-E.
+        let mut cores: Vec<_> = (0..6).map(|i| (1, 0b11u64 << (2 * i))).collect();
+        cores.extend((12..22).map(|lp| (0, 1u64 << lp)));
+        let ring_e = 0x000f_f000;
+        let lpe = 0x0030_0000;
+        let caches = [(24 << 20, 0x000f_ffff)];
+        for p_mask in [0x0fff, 0] {
+            let frame = p_mask | ring_e;
+            assert_eq!(
+                choose_placement_plan(Mode::Fast, &cores, &caches, frame | lpe),
+                PlacementPlan::None
+            );
+            assert_eq!(
+                choose_placement_plan(Mode::Tiers, &cores, &caches, frame | lpe),
+                PlacementPlan::HybridSoft {
+                    tier_a: frame,
+                    tier_b: frame,
+                    tier_c: ring_e,
+                    ring_e_mask: ring_e,
+                    lpe_mask: lpe,
+                    p_count: p_mask.count_ones() as usize,
+                    ring_e_count: 8,
+                    lpe_count: 2,
+                }
+            );
+        }
+        assert_eq!(choose_placement_plan(Mode::Tiers, &cores, &caches, lpe), PlacementPlan::None);
+    }
+
+    #[test]
+    fn render_and_recorders_use_the_frame_cpu_set() {
+        assert_eq!(hybrid_tier_for_title_rva(Some(0x43c_4140)), HybridTier::TierA);
+        assert_eq!(hybrid_tier_for_title_rva(Some(0x23c_efb0)), HybridTier::TierA);
+        assert_eq!(hybrid_tier_for_title_rva(Some(0x23c_efe0)), HybridTier::TierA);
+        assert_eq!(hybrid_tier_for_title_rva(None), HybridTier::TierB);
+    }
+
+    #[test]
+    fn audio_frame_timer_keeps_startup_placement_on_small_or_restricted_hosts() {
+        assert_eq!(hybrid_tier_for_title_rva(Some(0x25a_56f0)), HybridTier::TierA);
+        for count in 0..14 {
+            assert!(matches!(timer_placement(Placed::Host(0x3f00), (1 << count) - 1), Placed::Dropped));
+        }
+        assert!(matches!(timer_placement(Placed::Host(0), 0xffff), Placed::Dropped));
+        assert!(matches!(timer_placement(Placed::Host(0x3f00), 0xfeff), Placed::Dropped));
+        assert!(matches!(timer_placement(Placed::Host(0x3f00), 0x3fff), Placed::Host(0x3f00)));
+    }
+
+    #[test]
+    fn auto_mode_protects_intel_hybrids_and_preserves_amd_zen() {
+        // 1. 2-tier Intel hybrids (lpe_count == 0) default to `None` (free) under Mode::Auto,
+        //    including 8P/16T 14900K (never HardAffinity on direct/3rd-party launches)
+        //    and 8P no-HT Arrow Lake 285K/275HX.
+        for (name, p_cores, smt, e_cores) in [
+            ("i5-12600K", 6, 2, 4),
+            ("i5-14600KF", 6, 2, 8),
+            ("Core Ultra 9 285K/275HX", 8, 1, 16),
+            ("i9-14900K", 8, 2, 16),
+        ] {
+            let p_lps = p_cores * smt;
+            let total = p_lps + e_cores;
+            let allowed = (1u64 << total) - 1;
+            let mut cores: Vec<_> = (0..p_cores)
+                .map(|i| (1u8, ((1u64 << smt) - 1) << (i * smt)))
+                .collect();
+            cores.extend((p_lps..total).map(|lp| (0u8, 1u64 << lp)));
+            let caches = [(36u64 << 20, allowed)];
+            assert_eq!(
+                choose_placement_plan_for_vendor(Mode::Auto, CpuVendor::Intel, &cores, &caches, allowed),
+                PlacementPlan::None,
+                "{name}: 2-tier Intel hybrid must default to free"
+            );
+            assert_eq!(
+                choose_placement_plan_for_vendor(Mode::NoLpe, CpuVendor::Intel, &cores, &caches, allowed),
+                PlacementPlan::None,
+                "{name}: no-lpe without LP-E cores is a no-op"
+            );
+        }
+
+        for (name, p_cores, smt, ring_e, lpe, auto_excludes_lpe) in [
+            ("Core Ultra 9 185H", 6, 2, 8, 2, true),
+            ("Core Ultra 9 285H", 6, 1, 8, 2, true),
+            ("Core Ultra 7 155U", 2, 2, 8, 2, false),
+            ("Core Ultra Lunar Lake", 4, 1, 0, 4, false),
+        ] {
+            let p_lps = p_cores * smt;
+            let non_lpe_count = p_lps + ring_e;
+            let total = non_lpe_count + lpe;
+            let allowed = (1u64 << total) - 1;
+            let non_lpe_mask = (1u64 << non_lpe_count) - 1;
+            let lpe_mask = allowed & !non_lpe_mask;
+            let mut cores: Vec<_> = (0..p_cores)
+                .map(|i| (1u8, ((1u64 << smt) - 1) << (i * smt)))
+                .collect();
+            cores.extend((p_lps..total).map(|lp| (0u8, 1u64 << lp)));
+            let caches = [(24u64 << 20, non_lpe_mask)];
+            let expected = PlacementPlan::NoLpe {
+                non_lpe_mask,
+                lpe_mask,
+                p_count: p_lps,
+                ring_e_count: ring_e,
+                lpe_count: lpe,
+            };
+            let auto = choose_placement_plan_for_vendor(Mode::Auto, CpuVendor::Intel, &cores, &caches, allowed);
+            if auto_excludes_lpe {
+                assert_eq!(auto, expected, "{name}: 3-tier Core Ultra must default to soft NoLpe");
+            } else {
+                assert_eq!(auto, PlacementPlan::None, "{name}: too few non-LP-E processors to confine by default");
+            }
+            assert_eq!(
+                choose_placement_plan_for_vendor(Mode::NoLpe, CpuVendor::Intel, &cores, &caches, allowed),
+                expected,
+                "{name}: explicit no-lpe matches"
+            );
+            assert_eq!(
+                choose_placement_plan_for_vendor(Mode::Free, CpuVendor::Intel, &cores, &caches, allowed),
+                PlacementPlan::None,
+                "{name}: explicit free disables NoLpe"
+            );
+        }
+
+        let mut meteor_lake_h: Vec<_> = (0..6).map(|i| (1u8, 0b11u64 << (i * 2))).collect();
+        meteor_lake_h.extend((12..22).map(|lp| (0u8, 1u64 << lp)));
+        let meteor_lake_l3 = [(24u64 << 20, 0x000F_FFFF)];
+        let narrowed = 0x0030_F0FF;
+        assert_eq!(
+            choose_placement_plan_for_vendor(Mode::Auto, CpuVendor::Intel, &meteor_lake_h, &meteor_lake_l3, narrowed),
+            PlacementPlan::None,
+            "185H narrowed to 12 non-LP-E processors must stay unbound by default"
+        );
+
+        // 3. AMD Zen (uniform 9800X3D & dual-CCD 9950X3D) behavior is 100% unchanged!
+        let zen_9800x3d: Vec<_> = (0..8).map(|i| (0u8, 0b11u64 << (i * 2))).collect();
+        assert_eq!(
+            choose_placement_plan_for_vendor(Mode::Auto, CpuVendor::Amd, &zen_9800x3d, &[(96 << 20, 0xFFFF)], 0xFFFF),
+            PlacementPlan::None,
+            "9800X3D must remain unbound"
+        );
+        let zen_9950x3d: Vec<_> = (0..16).map(|i| (0u8, 0b11u64 << (i * 2))).collect();
+        let caches_9950 = [(96u64 << 20, 0x0000_FFFF), (32u64 << 20, 0xFFFF_0000)];
+        assert_eq!(
+            choose_placement_plan_for_vendor(Mode::Auto, CpuVendor::Amd, &zen_9950x3d, &caches_9950, 0xFFFF_FFFF),
+            PlacementPlan::HardAffinity(0x0000_FFFF),
+            "9950X3D must retain V-Cache CCD HardAffinity"
+        );
     }
 }

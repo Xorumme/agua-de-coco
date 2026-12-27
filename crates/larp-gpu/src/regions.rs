@@ -18,9 +18,8 @@
 #![cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, fence};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 /// What is counted per reservation.
 #[derive(Clone, Copy)]
@@ -101,6 +100,115 @@ struct Region {
 }
 
 static REGIONS: RwLock<Vec<Region>> = RwLock::new(Vec::new());
+
+fn seqlock_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool_default_on(&ON, "LARP_REGIONS_SEQLOCK", "lock-free region lookups")
+}
+
+const SNAPSHOT_CAP: usize = 128;
+const UNAVAILABLE: usize = usize::MAX;
+
+/// Writers are serialized by the authoritative table's write guard. Every
+/// payload word is atomic, including words read speculatively during a
+/// write. A reader makes one attempt before using the authoritative table.
+#[repr(align(64))]
+struct RangeSnapshot<const N: usize> {
+    sequence: AtomicU64,
+    count: AtomicUsize,
+    slots: [[AtomicUsize; 3]; N],
+}
+
+impl<const N: usize> RangeSnapshot<N> {
+    const fn new() -> Self {
+        Self {
+            sequence: AtomicU64::new(0),
+            count: AtomicUsize::new(0),
+            slots: [const { [const { AtomicUsize::new(0) }; 3] }; N],
+        }
+    }
+
+    fn publish(&self, ranges: Option<impl ExactSizeIterator<Item = [usize; 3]>>) {
+        let sequence = self.sequence.load(Relaxed);
+        self.sequence.store(sequence.wrapping_add(1), Relaxed);
+        std::sync::atomic::fence(Release);
+        let count = if let Some(ranges) = ranges.filter(|ranges| ranges.len() <= N) {
+            let count = ranges.len();
+            for (slot, range) in self.slots.iter().zip(ranges) {
+                for (word, value) in slot.iter().zip(range) {
+                    word.store(value, Relaxed);
+                }
+            }
+            count
+        } else {
+            UNAVAILABLE
+        };
+        self.count.store(count, Relaxed);
+        self.sequence.store(sequence.wrapping_add(2), Release);
+    }
+
+    fn read<T>(&self, query: impl FnOnce(&[[AtomicUsize; 3]]) -> T) -> Option<T> {
+        let sequence = self.sequence.load(Acquire);
+        if sequence & 1 != 0 {
+            return None;
+        }
+        let slots = self.slots.get(..self.count.load(Relaxed))?;
+        let result = query(slots);
+        // If a payload read sees a later writer, these fences order that
+        // writer's odd sequence store before the final sequence check.
+        std::sync::atomic::fence(Acquire);
+        (self.sequence.load(Acquire) == sequence).then_some(result)
+    }
+}
+
+static OWNED_FAST: RangeSnapshot<SNAPSHOT_CAP> = RangeSnapshot::new();
+static EXEC_READ_FAST: RangeSnapshot<SNAPSHOT_CAP> = RangeSnapshot::new();
+static GRAPHICS_FAST: RangeSnapshot<SNAPSHOT_CAP> = RangeSnapshot::new();
+
+fn snapshot_range(slot: &[AtomicUsize; 3]) -> (usize, usize, usize) {
+    (slot[0].load(Relaxed), slot[1].load(Relaxed), slot[2].load(Relaxed))
+}
+
+fn floor(slots: &[[AtomicUsize; 3]], at: usize) -> Option<(usize, usize, usize)> {
+    slots.partition_point(|s| s[0].load(Relaxed) <= at).checked_sub(1)
+        .map(|i| snapshot_range(&slots[i]))
+}
+
+fn owned_meeting(
+    slots: &[[AtomicUsize; 3]],
+    at: usize,
+    end: usize,
+) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+    let below = slots.partition_point(|s| s[0].load(Relaxed) < end);
+    slots[..below].iter().rev().map(snapshot_range).take_while(move |r| r.1 > at)
+}
+
+fn publish_owned(index: &RangeSnapshot<SNAPSHOT_CAP>, map: &BTreeMap<usize, (usize, Owner)>) {
+    index.publish(Some(map.iter().map(|(&start, &(end, owner))| [start, end, owner as usize])));
+}
+
+fn publish_regions(
+    execute: &RangeSnapshot<SNAPSHOT_CAP>,
+    graphics: &RangeSnapshot<SNAPSHOT_CAP>,
+    regions: &[Region],
+) {
+    let mut executable = Vec::new();
+    let mut ambiguous = false;
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.protect & GPU_EXECUTE_READ != 0) {
+        let end = r.base + r.len;
+        if regions.iter().enumerate().any(|(j, other)| {
+            i != j && other.len <= r.len && other.base < end && r.base < other.base + other.len
+        }) {
+            ambiguous = true;
+            break;
+        }
+        executable.push([r.base, end, 0]);
+    }
+    executable.sort_unstable();
+    execute.publish((!ambiguous).then(|| executable.into_iter()));
+    let runs = graphics_runs(regions.iter().filter(|r| r.flags == GRAPHICS_HEAP).map(|r| (r.base, r.len)).collect());
+    graphics.publish(Some(runs.into_iter().map(|(start, end)| [start as usize, end as usize, 0])));
+}
 /// The same counts for memory in no reservation.
 static OUTSIDE: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -132,7 +240,7 @@ static OUTSIDE: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 /// write-combined heap and the graphics heap's region 3 commit, and the
 /// latter with flags 0x27. Write-combined, GPU read-write memory that only
 /// physical pages ever back.
-const POOL: (u32, u64, u32) = (0x2040_2000, 0x23, 0x2404);
+pub(crate) const POOL: (u32, u64, u32) = (0x2040_2000, 0x23, 0x2404);
 
 /// Who made a range of [`OWNED`] the GPU's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -144,465 +252,6 @@ enum Owner {
     Taken,
 }
 
-/// The ranges the GPU owns, by start: (end, who made it the GPU's), paired
-/// with O(1)-maintained per-owner bounds published through a seqlock.
-struct OwnedTable {
-    disjoint: bool,
-    map: BTreeMap<usize, (usize, Owner)>,
-    pool_count: usize,
-    pool_min: usize,
-    pool_max: usize,
-    taken_count: usize,
-    taken_min: usize,
-    taken_max: usize,
-}
-
-impl OwnedTable {
-    const fn new() -> Self {
-        Self {
-            disjoint: true,
-            map: BTreeMap::new(),
-            pool_count: 0,
-            pool_min: usize::MAX,
-            pool_max: 0,
-            taken_count: 0,
-            taken_min: usize::MAX,
-            taken_max: 0,
-        }
-    }
-
-    fn insert_taken(&mut self, start: usize, end: usize) -> bool {
-        if meeting(&self.map, start, end).next().is_some() {
-            return false;
-        }
-        self.map.insert(start, (end, Owner::Taken));
-        self.taken_count += 1;
-        self.taken_min = self.taken_min.min(start);
-        self.taken_max = self.taken_max.max(end);
-        true
-    }
-
-    fn remove_taken(&mut self, start: usize) -> Option<usize> {
-        let Some(&(end, Owner::Taken)) = self.map.get(&start) else {
-            return None;
-        };
-        self.map.remove(&start);
-        if !self.disjoint {
-            self.recompute_bounds();
-            return Some(end);
-        }
-        self.taken_count -= 1;
-        if self.taken_count == 0 {
-            self.taken_min = usize::MAX;
-            self.taken_max = 0;
-        } else {
-            // Ranges in `map` are strictly disjoint (`start < end`), so both
-            // starts and ends increase monotonically in key order.
-            if start == self.taken_min {
-                self.taken_min = self
-                    .map
-                    .iter()
-                    .find(|(_, v)| v.1 == Owner::Taken)
-                    .map_or(usize::MAX, |(&s, _)| s);
-            }
-            if end == self.taken_max {
-                self.taken_max = self
-                    .map
-                    .iter()
-                    .rev()
-                    .find(|(_, v)| v.1 == Owner::Taken)
-                    .map_or(0, |(_, v)| v.0);
-            }
-        }
-        Some(end)
-    }
-
-    fn recompute_bounds(&mut self) {
-        self.disjoint = true;
-        self.pool_count = 0;
-        self.pool_min = usize::MAX;
-        self.pool_max = 0;
-        self.taken_count = 0;
-        self.taken_min = usize::MAX;
-        self.taken_max = 0;
-        let mut prev_end = 0;
-        for (&start, &(end, owner)) in &self.map {
-            self.disjoint &= prev_end <= start && start < end;
-            prev_end = prev_end.max(end);
-            match owner {
-                Owner::Pool => {
-                    self.pool_count += 1;
-                    self.pool_min = self.pool_min.min(start);
-                    self.pool_max = self.pool_max.max(end);
-                }
-                Owner::Taken => {
-                    self.taken_count += 1;
-                    self.taken_min = self.taken_min.min(start);
-                    self.taken_max = self.taken_max.max(end);
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct OwnedSnapshot {
-    seq: u64,
-    pool_count: usize,
-    pool_min: usize,
-    pool_max: usize,
-    taken_count: usize,
-    taken_min: usize,
-    taken_max: usize,
-}
-
-/// Cache-line-isolated seqlock summary of [`OwnedTable`].
-///
-/// Writers hold `OwnedIndex::table.write()`, so publishers are strictly
-/// serialized. Readers take zero locks and zero atomic RMWs for the common
-/// cases (single alias pool, zero/single taken buffer, or any query outside
-/// the live pool/taken bounding boxes). An address inside a multi-entry
-/// span, an overlapping table, or a concurrent publish can require the
-/// exact `table.read()` lookup.
-#[repr(align(64))]
-struct OwnedFast {
-    seq: AtomicU64,
-    disjoint: AtomicBool,
-    pool_count: AtomicUsize,
-    pool_min: AtomicUsize,
-    pool_max: AtomicUsize,
-    taken_count: AtomicUsize,
-    taken_min: AtomicUsize,
-    taken_max: AtomicUsize,
-}
-
-impl OwnedFast {
-    const fn new() -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            disjoint: AtomicBool::new(true),
-            pool_count: AtomicUsize::new(0),
-            pool_min: AtomicUsize::new(usize::MAX),
-            pool_max: AtomicUsize::new(0),
-            taken_count: AtomicUsize::new(0),
-            taken_min: AtomicUsize::new(usize::MAX),
-            taken_max: AtomicUsize::new(0),
-        }
-    }
-
-    fn publish(&self, table: &OwnedTable) {
-        let s = self.seq.load(Relaxed);
-        debug_assert_eq!(s & 1, 0);
-        self.seq.store(s.wrapping_add(1), Relaxed);
-        fence(Release);
-        self.disjoint.store(table.disjoint, Relaxed);
-        self.pool_count.store(table.pool_count, Relaxed);
-        self.pool_min.store(table.pool_min, Relaxed);
-        self.pool_max.store(table.pool_max, Relaxed);
-        self.taken_count.store(table.taken_count, Relaxed);
-        self.taken_min.store(table.taken_min, Relaxed);
-        self.taken_max.store(table.taken_max, Relaxed);
-        self.seq.store(s.wrapping_add(2), Release);
-    }
-
-    #[inline]
-    fn snapshot(&self) -> Option<OwnedSnapshot> {
-        let s1 = self.seq.load(Acquire);
-        if s1 & 1 != 0 {
-            return None;
-        }
-        if !self.disjoint.load(Relaxed) {
-            return None;
-        }
-        let snap = OwnedSnapshot {
-            seq: s1,
-            pool_count: self.pool_count.load(Relaxed),
-            pool_min: self.pool_min.load(Relaxed),
-            pool_max: self.pool_max.load(Relaxed),
-            taken_count: self.taken_count.load(Relaxed),
-            taken_min: self.taken_min.load(Relaxed),
-            taken_max: self.taken_max.load(Relaxed),
-        };
-        // Boehm (2012) §4: `fence(Acquire)` pairs with the writer's `fence(Release)`
-        // after the odd `seq` store so relaxed payload loads cannot sink past the
-        // re-check; `Acquire` on the final `seq` load strengthens the check cleanly.
-        fence(Acquire);
-        if self.seq.load(Acquire) != s1 {
-            return None;
-        }
-        Some(snap)
-    }
-}
-
-// In a disjoint table the last range starting before the query end
-// answers both containment and overlap. It stays the predecessor for
-// any end in (start, max(range_end, queried_end)], including the gap
-// already searched above it. No table references escape the read lock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Predecessor {
-    seq: u64,
-    start: usize,
-    end: usize,
-    through: usize,
-    owner: Owner,
-}
-
-thread_local! {
-    static LAST_OWNED: std::cell::Cell<Option<Predecessor>> = const { std::cell::Cell::new(None) };
-}
-
-struct OwnedIndex {
-    table: RwLock<OwnedTable>,
-    fast: OwnedFast,
-}
-
-impl OwnedIndex {
-    const fn new() -> Self {
-        Self {
-            table: RwLock::new(OwnedTable::new()),
-            fast: OwnedFast::new(),
-        }
-    }
-
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, OwnedTable> {
-        self.table.read().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn write(&self) -> std::sync::RwLockWriteGuard<'_, OwnedTable> {
-        self.table.write().unwrap_or_else(|e| e.into_inner())
-    }
-
-    #[inline]
-    fn predecessor(&self, seq: u64, end: usize) -> Option<Predecessor> {
-        // Only the process-wide table shares this TLS slot. Independent
-        // indexes can have the same generation, even at a reused address.
-        if std::ptr::eq(self, &OWNED) {
-            LAST_OWNED.with(|last| self.predecessor_with(seq, end, last))
-        } else {
-            self.predecessor_with(seq, end, &std::cell::Cell::new(None))
-        }
-    }
-
-    #[inline]
-    fn predecessor_with(&self, seq: u64, end: usize, last: &std::cell::Cell<Option<Predecessor>>) -> Option<Predecessor> {
-        if let Some(p) = last.get()
-            && p.seq == seq && p.start < end && end <= p.through
-        {
-            return Some(p);
-        }
-        let table = self.read();
-        // A writer could have published a non-disjoint table after the
-        // snapshot. Let the original exact lookup handle a changed epoch.
-        if self.fast.seq.load(Relaxed) != seq {
-            return None;
-        }
-        let (&start, &(range_end, owner)) = table.map.range(..end).next_back()?;
-        let p = Predecessor { seq, start, end: range_end, through: end.max(range_end), owner };
-        last.set(Some(p));
-        Some(p)
-    }
-
-    #[inline]
-    fn owned(&self, at: usize, len: usize) -> bool {
-        let end = at.saturating_add(len.max(1));
-        if let Some(snap) = self.fast.snapshot() {
-            if snap.pool_count == 1 && snap.pool_min <= at && end <= snap.pool_max {
-                return true;
-            }
-            if snap.taken_count == 1 && snap.taken_min <= at && end <= snap.taken_max {
-                return true;
-            }
-            let maybe_pool = snap.pool_count > 1 && snap.pool_min <= at && end <= snap.pool_max;
-            let maybe_taken = snap.taken_count > 1 && snap.taken_min <= at && end <= snap.taken_max;
-            if !maybe_pool && !maybe_taken {
-                return false;
-            }
-            if let Some(p) = self.predecessor(snap.seq, end) {
-                return p.start <= at && end <= p.end;
-            }
-        }
-        self.read().map.range(..=at).next_back().is_some_and(|(_, v)| end <= v.0)
-    }
-
-    #[inline]
-    fn touches_owned(&self, at: usize, len: usize) -> bool {
-        let end = at.saturating_add(len.max(1));
-        if let Some(snap) = self.fast.snapshot() {
-            if snap.pool_count == 1 && snap.pool_min < end && at < snap.pool_max {
-                return true;
-            }
-            if snap.taken_count == 1 && snap.taken_min < end && at < snap.taken_max {
-                return true;
-            }
-            let maybe_pool = snap.pool_count > 1 && snap.pool_min < end && at < snap.pool_max;
-            let maybe_taken = snap.taken_count > 1 && snap.taken_min < end && at < snap.taken_max;
-            if !maybe_pool && !maybe_taken {
-                return false;
-            }
-            if let Some(p) = self.predecessor(snap.seq, end) {
-                return at < p.end;
-            }
-        }
-        meeting(&self.read().map, at, end).next().is_some()
-    }
-
-    #[inline]
-    fn touches_taken(&self, at: usize, len: usize) -> bool {
-        let end = at.saturating_add(len.max(1));
-        if let Some(snap) = self.fast.snapshot() {
-            if snap.taken_count == 0 || !(snap.taken_min < end && at < snap.taken_max) {
-                return false;
-            }
-            if snap.taken_count == 1 {
-                return true;
-            }
-            if let Some(p) = self.predecessor(snap.seq, end) {
-                if p.owner == Owner::Taken {
-                    return at < p.end;
-                }
-                // A query starting below the pool may also touch a taken range.
-                if p.start <= at {
-                    return false;
-                }
-            }
-        }
-        meeting(&self.read().map, at, end).any(|r| r.2 == Owner::Taken)
-    }
-
-    #[inline]
-    fn in_taken(&self, at: usize, len: usize) -> bool {
-        let end = at.saturating_add(len.max(1));
-        if let Some(snap) = self.fast.snapshot() {
-            if snap.taken_count == 0 || !(snap.taken_min <= at && end <= snap.taken_max) {
-                return false;
-            }
-            if snap.taken_count == 1 {
-                return true;
-            }
-            if let Some(p) = self.predecessor(snap.seq, end) {
-                return p.owner == Owner::Taken && p.start <= at && end <= p.end;
-            }
-        }
-        self.read()
-            .map
-            .range(..=at)
-            .next_back()
-            .is_some_and(|(_, v)| end <= v.0 && v.1 == Owner::Taken)
-    }
-
-    fn taken_meeting(&self, at: usize, len: usize) -> Vec<usize> {
-        let end = at.saturating_add(len.max(1));
-        if let Some(snap) = self.fast.snapshot() {
-            if snap.taken_count == 0 || !(snap.taken_min < end && at < snap.taken_max) {
-                return Vec::new();
-            }
-            if snap.taken_count == 1 {
-                return vec![snap.taken_min];
-            }
-        }
-        meeting(&self.read().map, at, end)
-            .filter(|r| r.2 == Owner::Taken)
-            .map(|r| r.0)
-            .collect()
-    }
-
-    /// The taken buffers sharing a byte with `[at, at + len)`, (start, end)
-    /// each in order: the bounds a mirror of title memory must avoid
-    /// (issue #266: windows over them show title memory's stale bytes).
-    fn taken_ranges(&self, at: usize, len: usize) -> Vec<(usize, usize)> {
-        let end = at.saturating_add(len.max(1));
-        if let Some(snap) = self.fast.snapshot() {
-            if snap.taken_count == 0 || !(snap.taken_min < end && at < snap.taken_max) {
-                return Vec::new();
-            }
-            if snap.taken_count == 1 {
-                return vec![(snap.taken_min, snap.taken_max)];
-            }
-        }
-        let mut out: Vec<(usize, usize)> = meeting(&self.read().map, at, end)
-            .filter(|r| r.2 == Owner::Taken)
-            .map(|r| (r.0, r.1))
-            .collect();
-        out.sort_unstable();
-        out
-    }
-
-    /// The taken-free gap holding `[address, address + len)`: `(lo, hi)` with
-    /// `lo <= address` and `address + len <= hi`, bounded by the taken
-    /// buffers around it (`0` below the first, `usize::MAX` above the last).
-    /// `None` if the range itself touches a taken buffer: no faithful
-    /// window of title memory covers it (issue #266).
-    fn taken_gap(&self, address: usize, len: usize) -> Option<(usize, usize)> {
-        let end = address.saturating_add(len.max(1));
-        let map = &self.read().map;
-        if meeting(map, address, end).any(|r| r.2 == Owner::Taken) {
-            return None;
-        }
-        let lo = map
-            .range(..address)
-            .rev()
-            .find(|(_, v)| v.1 == Owner::Taken)
-            .map(|(_, v)| v.0)
-            .unwrap_or(0);
-        let hi = map
-            .range(address..)
-            .find(|(_, v)| v.1 == Owner::Taken)
-            .map(|(&s, _)| s)
-            .unwrap_or(usize::MAX);
-        Some((lo, hi))
-    }
-
-    // Placement changes and cuts both happen under the table's write lock.
-    // Read the counter under the same guard as the range, even on a fast hit.
-    fn pool_at(&self, address: usize, placements: &AtomicU64) -> Option<(u64, (usize, usize))> {
-        if let Some(snap) = self.fast.snapshot()
-            && (snap.pool_count == 0 || !(snap.pool_min <= address && address < snap.pool_max))
-        {
-            return None;
-        }
-        let table = self.read();
-        if table.disjoint && table.pool_count == 1 {
-            return (table.pool_min <= address && address < table.pool_max)
-                .then(|| (placements.load(Relaxed), (table.pool_min, table.pool_max)));
-        }
-        let (&start, &(end, owner)) = table.map.range(..=address).next_back()?;
-        (owner == Owner::Pool && address < end).then(|| (placements.load(Relaxed), (start, end)))
-    }
-
-    fn pool_snapshot(&self, placements: &AtomicU64) -> (u64, Vec<(usize, usize)>) {
-        let table = self.read();
-        let placement = placements.load(Relaxed);
-        let ranges = match table.pool_count {
-            0 => Vec::new(),
-            1 => vec![(table.pool_min, table.pool_max)],
-            _ => table.map.iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&s, v)| (s, v.0)).collect(),
-        };
-        (placement, ranges)
-    }
-
-    fn pool_ranges(&self) -> Vec<(usize, usize)> {
-        if let Some(snap) = self.fast.snapshot() {
-            if snap.pool_count == 0 {
-                return Vec::new();
-            }
-            if snap.pool_count == 1 {
-                return vec![(snap.pool_min, snap.pool_max)];
-            }
-        }
-        self.read()
-            .map
-            .iter()
-            .filter(|(_, v)| v.1 == Owner::Pool)
-            .map(|(&s, v)| (s, v.0))
-            .collect()
-    }
-
-    #[cfg(test)]
-    fn pool_range_of(&self, address: usize) -> Option<(usize, usize)> {
-        self.pool_at(address, &POOL_PLACEMENTS).map(|(_, range)| range)
-    }
-}
-
 /// The ranges the GPU owns, by start: (end, who made it the GPU's). They do
 /// not overlap, so the range an address lies in is the last one starting
 /// at or below it: a lookup by address, however many buffers are taken.
@@ -611,9 +260,17 @@ impl OwnedIndex {
 /// another reservation over its addresses, is what says it is gone
 /// ([`reserved`]). Taken buffers come and
 /// go with the title's creation and release ([`take`], [`untake`]).
-static OWNED: OwnedIndex = OwnedIndex::new();
-/// Whether a buffer has ever been taken, for diagnostics.
-static EVER_TAKEN: AtomicBool = AtomicBool::new(false);
+static OWNED: RwLock<BTreeMap<usize, (usize, Owner)>> = RwLock::new(BTreeMap::new());
+/// Whether [`OWNED`] holds any range (asked first by [`owned`] and
+/// [`touches_owned`], which draws and copies call).
+static ANY_OWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether [`OWNED`] holds a taken buffer (asked first by [`touches_taken`],
+/// which every read of title memory calls): never set without the heap's
+/// hooks.
+static ANY_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Monotonic generation bumped on every [`take`] / [`untake`] under the
+/// [`OWNED`] write guard after publishing [`OWNED_FAST`] and [`ANY_TAKEN`].
+static TAKEN_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// Taken buffers now, and their bytes.
 static TAKEN_NOW: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// The frame each taken buffer was taken in, by start: said with what met
@@ -622,29 +279,18 @@ static TAKEN_FRAME: std::sync::Mutex<BTreeMap<usize, u64>> = std::sync::Mutex::n
 
 /// The taken buffers sharing a byte with `[at, at + len)`, for a log line:
 /// of each its start, its length and the frame it was taken in.
-/// Capped at 8 entries to avoid formatting multi-kilobyte strings while holding
-/// `OWNED` + `TAKEN_FRAME` locks during gameplay.
 fn taken_met(at: usize, len: usize) -> String {
-    const MAX_SHOWN: usize = 8;
     let end = at.saturating_add(len.max(1));
     let owned = owned_map();
     let frames = TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner());
-    let mut total = 0usize;
-    let mut met: Vec<String> = Vec::with_capacity(MAX_SHOWN);
-    for r in meeting(&owned.map, at, end).filter(|r| r.2 == Owner::Taken) {
-        total += 1;
-        if met.len() < MAX_SHOWN {
-            let entry = match frames.get(&r.0) {
-                Some(frame) => format!("{:#x}+{:#x} taken in frame {frame}", r.0, r.1 - r.0),
-                None => format!("{:#x}+{:#x}", r.0, r.1 - r.0),
-            };
-            met.push(entry);
-        }
-    }
+    let mut met: Vec<String> = meeting(&owned, at, end)
+        .filter(|r| r.2 == Owner::Taken)
+        .map(|r| match frames.get(&r.0) {
+            Some(frame) => format!("{:#x}+{:#x} taken in frame {frame}", r.0, r.1 - r.0),
+            None => format!("{:#x}+{:#x}", r.0, r.1 - r.0),
+        })
+        .collect();
     met.reverse();
-    if total > MAX_SHOWN {
-        met.push(format!("... (+{} more)", total - MAX_SHOWN));
-    }
     met.join(", ")
 }
 
@@ -653,8 +299,8 @@ fn taken_met(at: usize, len: usize) -> String {
 /// after them, each one that doubles the count.
 const SAID_EACH: u64 = 16;
 
-fn owned_map() -> std::sync::RwLockReadGuard<'static, OwnedTable> {
-    OWNED.read()
+fn owned_map() -> std::sync::RwLockReadGuard<'static, BTreeMap<usize, (usize, Owner)>> {
+    OWNED.read().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The ranges of `map` sharing a byte with `[at, end)`, highest first.
@@ -673,236 +319,160 @@ fn meeting(map: &BTreeMap<usize, (usize, Owner)>, at: usize, end: usize) -> impl
 /// allocated from (`crate::wcheap`).
 const WC_HEAP: (u32, u64, u32) = (0x2000_3000, 0x283, 0x2404);
 
-/// Inline capacity of the reservation summaries.
-const HEAP_INLINE: usize = 8;
-
-/// Inline capacity for [`WC_HEAPS`], [`COHERENT`], [`COMMITTED`],
-/// [`EXEC_READ_FAST`] and [`GRAPHICS_HEAP_FAST`].
-/// Lock-free seqlock snapshot of up to `INLINE` `[start, end)` ranges,
-/// published under `REGIONS.write()` whenever [`reserved`] mutates the table.
+/// Lock-free append-only table of `[base, end)` ranges.
 ///
-/// A stable snapshot lets all three readers skip the region lock.
-/// `in_execute_read` and `in_graphics_heap` also avoid allocations.
-/// Overflow or a shadowed execute-read reservation sets `count` to
-/// `usize::MAX` and sends readers to `REGIONS.read()`.
-#[repr(align(64))]
-struct RangeSnapshot<const INLINE: usize> {
-    seq: AtomicU64,
+/// The title reserves only a handful of heaps (one write-combined, a few
+/// coherent and committed) and keeps them for the whole run. Up to `INLINE`
+/// ranges live in atomic `(base, end)` slots published by a single `Release`
+/// store to `count`, so hot queries (`in_wc_heap`, `meets_wc_heap`,
+/// `in_coherent`, `in_committed_heap`) take zero locks and zero atomic RMWs.
+/// Any further ranges spill into `overflow`.
+struct RangeSet<const INLINE: usize> {
     count: AtomicUsize,
     slots: [(AtomicUsize, AtomicUsize); INLINE],
+    overflow: RwLock<Vec<(usize, usize)>>,
 }
 
-impl<const INLINE: usize> RangeSnapshot<INLINE> {
+impl<const INLINE: usize> RangeSet<INLINE> {
     const fn new() -> Self {
         Self {
-            seq: AtomicU64::new(0),
             count: AtomicUsize::new(0),
             slots: [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; INLINE],
+            overflow: RwLock::new(Vec::new()),
         }
     }
 
-    /// Publishes `ranges`, or marks overflow (`None` or `len > INLINE`) so
-    /// readers take the slow path. Caller MUST serialize writers (`REGIONS.write()`).
-    fn publish(&self, ranges: Option<&[(usize, usize)]>) {
-        let s = self.seq.load(Relaxed);
-        debug_assert_eq!(s & 1, 0);
-        self.seq.store(s.wrapping_add(1), Relaxed);
-        fence(Release);
-        match ranges {
-            Some(slice) if slice.len() <= INLINE => {
-                for (i, &(start, end)) in slice.iter().enumerate() {
-                    self.slots[i].0.store(start, Relaxed);
-                    self.slots[i].1.store(end, Relaxed);
-                }
-                self.count.store(slice.len(), Relaxed);
-            }
-            _ => {
-                self.count.store(usize::MAX, Relaxed);
-            }
-        }
-        self.seq.store(s.wrapping_add(2), Release);
-    }
-
-    /// Whether `[at, end)` lies inside one published range, or `None` if a
-    /// concurrent publish or overflow requires the `REGIONS.read()` fallback.
-    #[inline]
-    fn contains_range(&self, at: usize, end: usize, require_at_lt_end: bool) -> Option<bool> {
-        let s1 = self.seq.load(Acquire);
-        if s1 & 1 != 0 {
-            return None;
-        }
+    /// Inserts `[base, base + len)` unless an existing range already covers it.
+    /// Returns `true` if a new entry was added.
+    fn add(&self, base: usize, len: usize) -> bool {
+        let end = base.saturating_add(len);
+        let mut overflow = self.overflow.write().unwrap_or_else(|e| e.into_inner());
         let count = self.count.load(Relaxed);
-        if count > INLINE {
-            return None;
-        }
-        let mut hit = false;
-        for i in 0..count {
+        let inline = count.min(INLINE);
+        for i in 0..inline {
             let b = self.slots[i].0.load(Relaxed);
             let e = self.slots[i].1.load(Relaxed);
-            if b <= at && end <= e && (!require_at_lt_end || at < e) {
-                hit = true;
-                break;
+            if b <= base && end <= e {
+                return false;
             }
         }
-        // Boehm (2012) §4: `fence(Acquire)` pairs with the writer's `fence(Release)`
-        // after the odd `seq` store so relaxed payload loads cannot sink past the
-        // re-check; `Acquire` on the final `seq` load strengthens the check cleanly.
-        fence(Acquire);
-        if self.seq.load(Acquire) != s1 {
-            return None;
-        }
-        Some(hit)
-    }
-
-    /// Copies the published ranges as `(u64, u64)`, or `None` on overflow /
-    /// concurrent publish.
-    fn copy_u64(&self) -> Option<Vec<(u64, u64)>> {
-        let s1 = self.seq.load(Acquire);
-        if s1 & 1 != 0 {
-            return None;
-        }
-        let count = self.count.load(Relaxed);
-        if count > INLINE {
-            return None;
-        }
-        let mut out = [(0u64, 0u64); INLINE];
-        for (i, dst) in out.iter_mut().take(count).enumerate() {
-            *dst = (self.slots[i].0.load(Relaxed) as u64, self.slots[i].1.load(Relaxed) as u64);
-        }
-        // Boehm (2012) §4: `fence(Acquire)` pairs with the writer's `fence(Release)`
-        // after the odd `seq` store so relaxed payload loads cannot sink past the
-        // re-check; `Acquire` on the final `seq` load strengthens the check cleanly.
-        fence(Acquire);
-        if self.seq.load(Acquire) != s1 {
-            return None;
-        }
-        Some(out[..count].to_vec())
-    }
-}
-
-/// Lock-free snapshot of unshadowed [`GPU_EXECUTE_READ`] reservations.
-static EXEC_READ_FAST: RangeSnapshot<HEAP_INLINE> = RangeSnapshot::new();
-
-/// Lock-free snapshot of merged [`GRAPHICS_HEAP`] address runs.
-static GRAPHICS_HEAP_FAST: RangeSnapshot<HEAP_INLINE> = RangeSnapshot::new();
-
-struct Page<const N: usize> {
-    slots: [(AtomicUsize, AtomicUsize); N],
-    next: OnceLock<Box<Page<N>>>,
-}
-
-impl<const N: usize> Page<N> {
-    const fn new() -> Self {
-        assert!(N > 0);
-        Self {
-            slots: [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; N],
-            next: OnceLock::new(),
-        }
-    }
-
-    fn published_next(&self) -> &Self {
-        self.next.get().expect("published reservation page missing")
-    }
-}
-
-/// Historical reservation labels only. Published slots and links never change,
-/// even if a later reservation in REGIONS relabels the same memory.
-struct RangeSet<const N: usize> {
-    writer: Mutex<()>,
-    published: AtomicUsize,
-    first: Page<N>,
-}
-
-impl<const N: usize> RangeSet<N> {
-    const fn new() -> Self {
-        Self { writer: Mutex::new(()), published: AtomicUsize::new(0), first: Page::new() }
-    }
-
-    /// Writers inherit the entire prefix through the mutex. Acquiring their
-    /// release count makes both endpoints and all links in that prefix visible.
-    /// A reader never visits a slot that a writer could still be filling.
-    #[inline]
-    fn ranges(&self) -> impl ExactSizeIterator<Item = (usize, usize)> + '_ {
-        let count = self.published.load(Acquire);
-        let mut page = &self.first;
-        (0..count).map(move |i| {
-            let index = i % N;
-            if index == 0 && i != 0 {
-                page = page.published_next();
-            }
-            let (base, end) = &page.slots[index];
-            (base.load(Relaxed), end.load(Relaxed))
-        })
-    }
-
-    fn add(&self, base: usize, len: usize) -> bool {
-        if len == 0 {
+        if overflow.iter().any(|&(b, e)| b <= base && end <= e) {
             return false;
         }
-        let Some(end) = base.checked_add(len) else {
-            return false;
-        };
-        let _writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ranges = self.ranges();
-        let count = ranges.len();
-        if ranges.any(|(b, e)| b <= base && end <= e) {
-            return false;
+        if count < INLINE {
+            self.slots[count].0.store(base, Relaxed);
+            self.slots[count].1.store(end, Relaxed);
+            self.count.store(count + 1, Release);
+        } else {
+            overflow.push((base, end));
+            self.count.store(count + 1, Release);
         }
-        let next = count.checked_add(1).expect("reservation count overflow");
-        let mut page = &self.first;
-        for _ in 0..count.saturating_sub(1) / N {
-            page = page.published_next();
-        }
-        let index = count % N;
-        if index == 0 && count != 0 {
-            page = page.next.get_or_init(|| Box::new(Page::new()));
-        }
-        // After an interrupted append we reuse the unpublished slot and
-        // overwrite both words before allowing readers to see either.
-        let slot = &page.slots[index];
-        slot.0.store(base, Relaxed);
-        slot.1.store(end, Relaxed);
-        self.published.store(next, Release);
         true
     }
 
+    fn inline_contains(&self, count: usize, at: usize, end: usize) -> bool {
+        self.slots[..count.min(INLINE)].iter().any(|(base, stop)| {
+            base.load(Relaxed) <= at && end <= stop.load(Relaxed)
+        })
+    }
+
+    /// Whether all of `[at, at + len)` lies inside one range; `len == 0` asks
+    /// about the single byte at `at`.
     #[inline]
     fn contains(&self, at: usize, len: usize) -> bool {
+        let count = self.count.load(Acquire);
+        if count == 0 {
+            return false;
+        }
         let end = at.saturating_add(len.max(1));
-        self.ranges().any(|(b, e)| b <= at && end <= e)
+        if self.inline_contains(count, at, end) {
+            return true;
+        }
+        if count <= INLINE {
+            return false;
+        }
+        self.overflow
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|&(b, e)| b <= at && end <= e)
     }
 
+    fn inline_meets(&self, count: usize, at: usize, end: usize) -> bool {
+        self.slots[..count.min(INLINE)].iter().any(|(base, stop)| {
+            base.load(Relaxed) < end && at < stop.load(Relaxed)
+        })
+    }
+
+    fn known_disjoint(&self, at: usize, end: usize) -> bool {
+        let count = self.count.load(Acquire);
+        count <= INLINE && !self.inline_meets(count, at, end)
+    }
+
+    /// Whether any byte of `[at, at + len)` lies inside a range; `len == 0`
+    /// asks about the single byte at `at`.
     #[inline]
     fn meets(&self, at: usize, len: usize) -> bool {
+        let count = self.count.load(Acquire);
+        if count == 0 {
+            return false;
+        }
         let end = at.saturating_add(len.max(1));
-        self.ranges().any(|(b, e)| b < end && at < e)
+        if self.inline_meets(count, at, end) {
+            return true;
+        }
+        if count <= INLINE {
+            return false;
+        }
+        self.overflow
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|&(b, e)| b < end && at < e)
     }
 
-    #[cfg(any(feature = "diagnostics", test))]
+    #[cfg(feature = "diagnostics")]
     fn parts(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
-        if from >= to {
+        let count = self.count.load(Acquire);
+        if count == 0 || from >= to {
             return Vec::new();
         }
-        let mut parts: Vec<_> = self
-            .ranges()
-            .filter(|&(b, e)| b < to && from < e)
-            .map(|(b, e)| (from.max(b), to.min(e)))
-            .collect();
+        let mut parts = Vec::new();
+        let inline = count.min(INLINE);
+        for i in 0..inline {
+            let b = self.slots[i].0.load(Relaxed);
+            let e = self.slots[i].1.load(Relaxed);
+            if b < to && from < e {
+                parts.push((from.max(b), to.min(e)));
+            }
+        }
+        if count > INLINE {
+            for &(b, e) in self.overflow.read().unwrap_or_else(|e| e.into_inner()).iter() {
+                if b < to && from < e {
+                    parts.push((from.max(b), to.min(e)));
+                }
+            }
+        }
         parts.sort_unstable();
         parts
     }
 }
+
+/// Inline capacity for [`WC_HEAPS`], [`COHERENT`] and [`COMMITTED`].
+const HEAP_INLINE: usize = 8;
 
 /// The write-combined heap's reservations.
 static WC_HEAPS: RangeSet<HEAP_INLINE> = RangeSet::new();
 
 /// Whether all of `[at, at + len)` lies in the write-combined heap's
 /// reservation; a `len` of 0 asks about the byte at `at`.
+#[inline]
 pub(crate) fn in_wc_heap(at: usize, len: usize) -> bool {
     WC_HEAPS.contains(at, len)
 }
 
 /// Whether any of `[at, at + len)` lies in the write-combined heap.
+#[inline]
 pub(crate) fn meets_wc_heap(at: usize, len: usize) -> bool {
     WC_HEAPS.meets(at, len)
 }
@@ -922,7 +492,10 @@ pub(crate) fn is_wc_heap(kind: u32, flags: u64, protect: u32) -> bool {
 /// A reservation of `[base, base + len)` with these arguments: noted if it
 /// is the write-combined heap's.
 fn wc_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) {
-    if !is_wc_heap(kind, flags, protect) || !WC_HEAPS.add(base, len) {
+    if (kind, flags, protect) != WC_HEAP {
+        return;
+    }
+    if !WC_HEAPS.add(base, len) {
         return;
     }
     tracing::debug!(
@@ -943,20 +516,18 @@ static COHERENT: RangeSet<HEAP_INLINE> = RangeSet::new();
 
 /// Whether all of `[at, at + len)` lies in one reservation labelled GPU
 /// coherent; a `len` of 0 asks about the byte at `at`.
+#[inline]
 pub(crate) fn in_coherent(at: usize, len: usize) -> bool {
     COHERENT.contains(at, len)
-}
-
-fn is_coherent(protect: u32) -> bool {
-    protect & GPU_COHERENT != 0
 }
 
 /// A reservation of `[base, base + len)` with protection `protect`: noted
 /// if it is labelled GPU coherent.
 fn coherent(base: usize, len: usize, protect: u32) {
-    if is_coherent(protect) {
-        COHERENT.add(base, len);
+    if protect & GPU_COHERENT == 0 {
+        return;
     }
+    COHERENT.add(base, len);
 }
 
 /// The title's heaps committed at their reservation: the write-combined
@@ -968,119 +539,282 @@ fn coherent(base: usize, len: usize, protect: u32) {
 /// bytes are readable for the run (`crate::safecopy::read`). The
 /// write-combined heap committed as it is used (`crate::wcdemand`) stays
 /// one of them: a read outside a live allocation commits its page.
-static COMMITTED: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
-/// Lock-free cache for the first 16 committed heaps (avoids RwLock contention
-/// across translator threads on every `safecopy::read`).
-const COMMITTED_FAST_CAP: usize = 16;
-static COMMITTED_FAST: [(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize); COMMITTED_FAST_CAP] =
-    [const { (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0)) }; COMMITTED_FAST_CAP];
-static COMMITTED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static COMMITTED: RangeSet<HEAP_INLINE> = RangeSet::new();
 
 /// Whether all of `[at, at + len)` lies in one of the title's heaps
 /// committed at their reservation; a `len` of 0 asks about the byte at
 /// `at`.
 #[inline]
 pub(crate) fn in_committed_heap(at: usize, len: usize) -> bool {
-    let count = COMMITTED_COUNT.load(std::sync::atomic::Ordering::Acquire);
-    if count == 0 {
-        return false;
+    COMMITTED.contains(at, len)
+}
+
+/// A coherent descriptor-heap range committed for the run. Unknown,
+/// overflowed, guarded and demand-committed ranges are refused here.
+pub(crate) fn descriptor_bytes_committed(at: usize, len: usize) -> bool {
+    let Some(end) = at.checked_add(len) else { return false };
+    COMMITTED.inline_contains(COMMITTED.count.load(Acquire), at, end)
+        && WC_HEAPS.known_disjoint(at, end)
+        && GUARDED.known_disjoint(at, end)
+}
+
+/// Host protection mask including `PAGE_GUARD` (bit 8, matching `xmem::HOST_PROTECTION`).
+const HOST_PROTECTION: u32 = 0x1ff;
+const PAGE_GUARD: u32 = 0x100;
+
+/// Reservations carrying `PAGE_GUARD`: must never be read via direct/assembly
+/// copies (which do not trap `EXCEPTION_GUARD_PAGE` and would strip the guard).
+static GUARDED: RangeSet<HEAP_INLINE> = RangeSet::new();
+
+/// Whether any byte of `[at, at + len)` lies in a reservation marked with
+/// `PAGE_GUARD`; a `len` of 0 asks about the byte at `at`.
+#[inline]
+pub(crate) fn meets_guarded(at: usize, len: usize) -> bool {
+    GUARDED.meets(at, len)
+}
+
+fn guarded(base: usize, len: usize, protect: u32) {
+    if protect & PAGE_GUARD != 0 {
+        GUARDED.add(base, len);
     }
-    let end = at.saturating_add(len.max(1));
-    let fast_n = count.min(COMMITTED_FAST_CAP);
-    for slot in &COMMITTED_FAST[..fast_n] {
-        let base = slot.0.load(Relaxed);
-        let n = slot.1.load(Relaxed);
-        if base <= at && end <= base + n {
+}
+
+static LAYOUT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static EPOCH_BEFORE_RESERVATION_PUBLISH: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[inline]
+pub(crate) fn layout_epoch() -> u64 {
+    LAYOUT_EPOCH.load(Acquire)
+}
+
+pub(crate) fn protection_changed() {
+    LAYOUT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+pub(crate) fn reservation_holding(at: usize, len: usize) -> Option<(usize, usize)> {
+    let end = at.checked_add(len.max(1))?;
+    let regions = REGIONS.read().unwrap_or_else(|e| e.into_inner());
+    let holder = smallest(&regions, at)?;
+    let stop = holder.base + holder.len;
+    (end <= stop).then_some((holder.base, stop))
+}
+
+// Exact payloads of live list uploads and XMemAllocDefault blocks. Keep these
+// out of REGIONS: they are neither VM reservations nor graphics owners.
+static LIVE_READ_SOURCES: RwLock<BTreeMap<usize, usize>> = RwLock::new(BTreeMap::new());
+static LIVE_READ_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Publishes a live heap or slab payload for kernel copies.
+///
+/// # Safety
+/// The entire range must be committed, must never acquire PAGE_GUARD while
+/// registered, and must be forgotten before the allocator can reuse it.
+pub unsafe fn note_live_read_source(base: usize, len: usize) {
+    if len != 0 && let Some(end) = base.checked_add(len) {
+        LIVE_READ_SOURCES.write().unwrap_or_else(|e| e.into_inner()).insert(base, end);
+    }
+}
+
+/// Retires the payload at its exact base before releasing the allocation.
+pub fn forget_live_read_source(base: usize) {
+    let mut sources = LIVE_READ_SOURCES.write().unwrap_or_else(|e| e.into_inner());
+    if sources.remove(&base).is_some() {
+        LIVE_READ_EPOCH.fetch_add(1, Release);
+    }
+}
+
+/// Repeated reads of the same payload take no lock. Only retirement can
+/// invalidate a positive answer, so unrelated allocations leave it warm.
+pub(crate) fn in_live_read_source(at: usize, len: usize) -> bool {
+    thread_local! {
+        static LAST: std::cell::Cell<(usize, usize, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+    }
+    let Some(end) = at.checked_add(len.max(1)) else { return false };
+    let epoch = LIVE_READ_EPOCH.load(Acquire);
+    LAST.with(|last| {
+        let (base, stop, seen) = last.get();
+        if seen == epoch && base <= at && end <= stop {
             return true;
         }
-    }
-    if count <= COMMITTED_FAST_CAP {
-        return false;
-    }
-    COMMITTED
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .skip(COMMITTED_FAST_CAP)
-        .any(|&(base, n)| base <= at && end <= base + n)
+        let sources = LIVE_READ_SOURCES.read().unwrap_or_else(|e| e.into_inner());
+        let Some((&base, &stop)) = sources.range(..=at).next_back().filter(|&(_, &stop)| end <= stop) else {
+            return false;
+        };
+        last.set((base, stop, LIVE_READ_EPOCH.load(Relaxed)));
+        true
+    })
 }
 
 /// A reservation of `[base, base + len)` with these arguments: noted if it
 /// is the write-combined heap's or one labelled GPU coherent, and the call
-/// commits it readable and writable.
+/// commits it readable and writable without `PAGE_GUARD`.
 fn committed_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) {
     const MEM_COMMIT: u32 = 0x1000;
     const PAGE_READWRITE: u32 = 4;
     let heap = (kind, flags, protect) == WC_HEAP || protect & GPU_COHERENT != 0;
-    if !heap || kind & MEM_COMMIT == 0 || protect & 0xff != PAGE_READWRITE {
+    if !heap || kind & MEM_COMMIT == 0 || protect & HOST_PROTECTION != PAGE_READWRITE {
         return;
     }
-    let mut all = COMMITTED.write().unwrap_or_else(|e| e.into_inner());
-    if all.iter().any(|&(b, n)| b <= base && base + len <= b + n) {
-        return;
-    }
-    let idx = all.len();
-    all.push((base, len));
-    if idx < COMMITTED_FAST_CAP {
-        COMMITTED_FAST[idx].0.store(base, Relaxed);
-        COMMITTED_FAST[idx].1.store(len, Relaxed);
-    }
-    COMMITTED_COUNT.store(all.len(), std::sync::atomic::Ordering::Release);
+    COMMITTED.add(base, len);
 }
 
 /// Whether all of `[at, at + len)` is memory the GPU owns;
 /// a `len` of 0 asks about the byte at `at`.
-#[inline]
 pub(crate) fn owned(at: usize, len: usize) -> bool {
-    OWNED.owned(at, len)
+    let end = at.saturating_add(len.max(1));
+    if seqlock_on() && let Some(found) = OWNED_FAST.read(|slots| floor(slots, at).is_some_and(|r| end <= r.1)) {
+        return found;
+    }
+    if !ANY_OWNED.load(Relaxed) {
+        return false;
+    }
+    owned_map().range(..=at).next_back().is_some_and(|(_, v)| end <= v.0)
 }
 
 /// Whether any of `[at, at + len)` is memory the GPU owns.
-#[inline]
 pub(crate) fn touches_owned(at: usize, len: usize) -> bool {
-    OWNED.touches_owned(at, len)
+    let end = at.saturating_add(len.max(1));
+    if seqlock_on() && let Some(found) = OWNED_FAST.read(|slots| owned_meeting(slots, at, end).next().is_some()) {
+        return found;
+    }
+    if !ANY_OWNED.load(Relaxed) {
+        return false;
+    }
+    meeting(&owned_map(), at, end).next().is_some()
 }
 
 /// Whether any of `[at, at + len)` lies in a taken buffer
 /// (`crate::wcheap`): a read of title memory there reads bytes the GPU no
-/// longer keeps in it. Lock-free when no buffer is taken or `[at, at + len)`
-/// lies outside the live taken-buffer span.
+/// longer keeps in it. One atomic load while no buffer is taken.
 #[inline]
 pub(crate) fn touches_taken(at: usize, len: usize) -> bool {
-    OWNED.touches_taken(at, len)
+    if !ANY_TAKEN.load(Acquire) {
+        return false;
+    }
+    let end = at.saturating_add(len.max(1));
+    if seqlock_on() && let Some(found) = OWNED_FAST.read(|slots| {
+        owned_meeting(slots, at, end).any(|r| r.2 == Owner::Taken as usize)
+    }) {
+        return found;
+    }
+    meeting(&owned_map(), at, end).any(|r| r.2 == Owner::Taken)
 }
 
 /// Whether all of `[at, at + len)` lies in one taken buffer.
-#[inline]
 pub(crate) fn in_taken(at: usize, len: usize) -> bool {
-    OWNED.in_taken(at, len)
-}
-
-/// The starts of the taken buffers sharing a byte with `[at, at + len)`.
-pub(crate) fn taken_meeting(at: usize, len: usize) -> Vec<usize> {
-    OWNED.taken_meeting(at, len)
-}
-
-/// The taken buffers sharing a byte with `[at, at + len)`, (start, end)
-/// each in order.
-pub(crate) fn taken_ranges(at: usize, len: usize) -> Vec<(usize, usize)> {
-    OWNED.taken_ranges(at, len)
+    if !ANY_TAKEN.load(Acquire) {
+        return false;
+    }
+    let end = at.saturating_add(len.max(1));
+    if seqlock_on() && let Some(found) = OWNED_FAST.read(|slots| {
+        floor(slots, at).is_some_and(|r| end <= r.1 && r.2 == Owner::Taken as usize)
+    }) {
+        return found;
+    }
+    owned_map().range(..=at).next_back().is_some_and(|(_, v)| end <= v.0 && v.1 == Owner::Taken)
 }
 
 /// Sample before looking up a [`taken_gap`], then compare on each reuse.
 /// Sampling only after lookup could tag an old gap with a newer generation.
-/// Every ownership change publishes through the same seqlock, including
-/// pool changes, which conservatively invalidate cached gaps too.
+/// Bumped under [`OWNED`] after publishing both [`OWNED_FAST`] and [`ANY_TAKEN`].
 #[inline]
 pub(crate) fn taken_epoch() -> u64 {
-    OWNED.fast.seq.load(Acquire)
+    TAKEN_EPOCH.load(Acquire)
 }
 
-/// The taken-free gap holding `[address, address + len)`, bounded by the
-/// taken buffers around it: `None` if the range itself touches a taken
-/// buffer.
+fn taken_gap_in_slots(slots: &[[AtomicUsize; 3]], address: usize, end: usize) -> Option<(usize, usize)> {
+    if owned_meeting(slots, address, end).any(|r| r.2 == Owner::Taken as usize) {
+        return None;
+    }
+    let split = slots.partition_point(|s| s[0].load(Relaxed) < address);
+    let lo = slots[..split]
+        .iter()
+        .rev()
+        .map(snapshot_range)
+        .find(|r| r.2 == Owner::Taken as usize)
+        .map(|r| r.1)
+        .unwrap_or(0);
+    let hi = slots[split..]
+        .iter()
+        .map(snapshot_range)
+        .find(|r| r.2 == Owner::Taken as usize)
+        .map(|r| r.0)
+        .unwrap_or(usize::MAX);
+    Some((lo, hi))
+}
+
+fn taken_gap_in_map(map: &BTreeMap<usize, (usize, Owner)>, address: usize, end: usize) -> Option<(usize, usize)> {
+    if meeting(map, address, end).any(|r| r.2 == Owner::Taken) {
+        return None;
+    }
+    let lo = map
+        .range(..address)
+        .rev()
+        .find(|(_, v)| v.1 == Owner::Taken)
+        .map(|(_, v)| v.0)
+        .unwrap_or(0);
+    let hi = map
+        .range(address..)
+        .find(|(_, v)| v.1 == Owner::Taken)
+        .map(|(&s, _)| s)
+        .unwrap_or(usize::MAX);
+    Some((lo, hi))
+}
+
+/// The taken-free gap holding `[address, address + len)`: `(lo, hi)` with
+/// `lo <= address` and `address.saturating_add(len.max(1)) <= hi`, bounded by
+/// the taken buffers around it (`0` below the first, `usize::MAX` above the
+/// last). `None` if `[address, address + len)` touches a taken buffer.
 pub(crate) fn taken_gap(address: usize, len: usize) -> Option<(usize, usize)> {
-    OWNED.taken_gap(address, len)
+    if !ANY_TAKEN.load(Acquire) {
+        return Some((0, usize::MAX));
+    }
+    let end = address.saturating_add(len.max(1));
+    if seqlock_on()
+        && let Some(gap) = OWNED_FAST.read(|slots| taken_gap_in_slots(slots, address, end))
+    {
+        return gap;
+    }
+    taken_gap_in_map(&owned_map(), address, end)
+}
+
+/// The starts of the taken buffers sharing a byte with `[at, at + len)`.
+pub(crate) fn taken_meeting(at: usize, len: usize) -> Vec<usize> {
+    if !ANY_TAKEN.load(Acquire) {
+        return Vec::new();
+    }
+    let end = at.saturating_add(len.max(1));
+    if seqlock_on() && let Some(found) = OWNED_FAST.read(|slots| {
+        owned_meeting(slots, at, end).filter(|r| r.2 == Owner::Taken as usize).map(|r| r.0).collect()
+    }) {
+        return found;
+    }
+    meeting(&owned_map(), at, end).filter(|r| r.2 == Owner::Taken).map(|r| r.0).collect()
+}
+
+#[inline]
+pub(crate) fn any_taken() -> bool {
+    ANY_TAKEN.load(Acquire)
+}
+
+pub(crate) fn taken_parts(from: usize, to: usize) -> Vec<(usize, usize)> {
+    if from >= to || !any_taken() {
+        return Vec::new();
+    }
+    let clip = |(start, end): (usize, usize)| (start.max(from), end.min(to));
+    if seqlock_on() && let Some(found) = OWNED_FAST.read(|slots| {
+        owned_meeting(slots, from, to)
+            .filter(|r| r.2 == Owner::Taken as usize)
+            .map(|r| clip((r.0, r.1)))
+            .collect::<Vec<_>>()
+    }) {
+        return found;
+    }
+    meeting(&owned_map(), from, to).filter(|r| r.2 == Owner::Taken).map(|r| clip((r.0, r.1))).collect()
 }
 
 /// The buffer at `[start, start + len)` of the write-combined heap is the
@@ -1088,27 +822,49 @@ pub(crate) fn taken_gap(address: usize, len: usize) -> Option<(usize, usize)> {
 /// of it is the GPU's already.
 pub(crate) fn take(start: usize, len: usize) -> bool {
     let Some(end) = start.checked_add(len).filter(|_| len > 0) else { return false };
-    let mut owned = OWNED.write();
-    if !owned.insert_taken(start, end) {
+    let mut owned = OWNED.write().unwrap_or_else(|e| e.into_inner());
+    if meeting(&owned, start, end).next().is_some() {
         return false;
     }
+    owned.insert(start, (end, Owner::Taken));
     TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner()).insert(start, crate::frame::current());
     TAKEN_NOW[0].fetch_add(1, Relaxed);
     TAKEN_NOW[1].fetch_add(len as u64, Relaxed);
-    OWNED.fast.publish(&owned);
-    EVER_TAKEN.store(true, Relaxed);
+    if seqlock_on() {
+        publish_owned(&OWNED_FAST, &owned);
+    }
+    ANY_OWNED.store(true, Release);
+    ANY_TAKEN.store(true, Release);
+    TAKEN_EPOCH.fetch_add(1, Release);
+    drop(owned);
+    if crate::uma_harvest::on() {
+        crate::uma_harvest::taken(start, len, crate::wcheap::creation_tag());
+    }
     true
 }
 
 /// The taken buffer at `start` is no longer the GPU's (its release, or a
 /// creation that failed). False if none was taken there.
 pub(crate) fn untake(start: usize) -> bool {
-    let mut owned = OWNED.write();
-    let Some(end) = owned.remove_taken(start) else { return false };
+    let mut owned = OWNED.write().unwrap_or_else(|e| e.into_inner());
+    let Some(&(end, Owner::Taken)) = owned.get(&start) else { return false };
+    owned.remove(&start);
     TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner()).remove(&start);
-    TAKEN_NOW[0].fetch_sub(1, Relaxed);
+    let left = TAKEN_NOW[0].fetch_sub(1, Relaxed) - 1;
     TAKEN_NOW[1].fetch_sub((end - start) as u64, Relaxed);
-    OWNED.fast.publish(&owned);
+    if seqlock_on() {
+        publish_owned(&OWNED_FAST, &owned);
+    }
+    ANY_OWNED.store(!owned.is_empty(), Release);
+    if left == 0 {
+        ANY_TAKEN.store(false, Release);
+    }
+    TAKEN_EPOCH.fetch_add(1, Release);
+    drop(owned);
+    if crate::uma_harvest::on() {
+        crate::uma_harvest::untaken(start);
+    }
+    crate::rt::staging_released(start, end);
     true
 }
 
@@ -1119,21 +875,29 @@ pub(crate) fn taken_now() -> [u64; 2] {
 
 /// The alias pool's reservations now: (start, end).
 pub(crate) fn pool_ranges() -> Vec<(usize, usize)> {
-    OWNED.pool_ranges()
+    owned_map().iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&s, v)| (s, v.0)).collect()
 }
 
 /// The alias pool's reservations the title has made ([`own`]): one for each
 /// time it places the pool, the first and at every frame reset.
 static POOL_PLACEMENTS: AtomicU64 = AtomicU64::new(0);
 
-/// The reservation containing this address and the placement it belongs to.
-pub(crate) fn pool_at(address: usize) -> Option<(u64, (usize, usize))> {
-    OWNED.pool_at(address, &POOL_PLACEMENTS)
+/// How many times the title has reserved its alias pool: a reservation at
+/// addresses an earlier one had is another placement, with other pages
+/// under them.
+pub(crate) fn pool_placements() -> u64 {
+    POOL_PLACEMENTS.load(Relaxed)
 }
 
-/// All remaining reservations of one placement, including fragments after cuts.
-pub(crate) fn pool_snapshot() -> (u64, Vec<(usize, usize)>) {
-    OWNED.pool_snapshot(&POOL_PLACEMENTS)
+/// The alias pool's reservation that holds `address`.
+pub(crate) fn pool_range_of(address: usize) -> Option<(usize, usize)> {
+    if seqlock_on() && let Some(found) = OWNED_FAST.read(|slots| {
+        floor(slots, address).filter(|r| r.2 == Owner::Pool as usize && address < r.1)
+            .map(|(start, end, _)| (start, end))
+    }) {
+        return found;
+    }
+    owned_map().range(..=address).next_back().filter(|(_, v)| v.1 == Owner::Pool && address < v.0).map(|(&s, v)| (s, v.0))
 }
 
 /// The pages of title memory in `[from, to)` that show a physical page now,
@@ -1360,37 +1124,35 @@ fn own(base: usize, len: usize, kind: u32, flags: u64, protect: u32, title_place
     if title_placed && (kind, flags, protect) != POOL {
         return;
     }
-    let mut owned = OWNED.write();
-    let end = base.saturating_add(len);
-    let mut changed = false;
+    let mut owned = OWNED.write().unwrap_or_else(|e| e.into_inner());
+    let end = base + len;
     if (kind, flags, protect) == POOL {
         POOL_PLACEMENTS.fetch_add(1, Relaxed);
-        let held = owned.map.range(..=base).next_back().is_some_and(|(_, v)| end <= v.0);
+        let held = owned.range(..=base).next_back().is_some_and(|(_, v)| end <= v.0);
         if !held {
             // One pool at a time: the title releases the whole pool before
             // it reserves the next (a frame reset, a rebuild), so the
             // ranges of an earlier one are free addresses by now.
             let gone: Vec<(usize, usize)> =
-                owned.map.iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&b, v)| (b, v.0)).collect();
+                owned.iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&b, v)| (b, v.0)).collect();
             for (b, e) in gone {
-                owned.map.remove(&b);
+                owned.remove(&b);
                 tracing::debug!(
                     base = format_args!("{b:#x}"),
                     len = format_args!("{:#x}", e - b),
                     "alias pool: a reservation of it was given back: the title reserved its next pool"
                 );
             }
-            owned.map.insert(base, (end, Owner::Pool));
-            changed = true;
+            owned.insert(base, (end, Owner::Pool));
             tracing::debug!(
                 base = format_args!("{base:#x}"),
                 len = format_args!("{len:#x}"),
                 "alias pool: its reservation (its memory is the GPU's)"
             );
         }
-    } else if owned.pool_count > 0 {
+    } else {
         let cut: Vec<(usize, usize)> =
-            meeting(&owned.map, base, end).filter(|r| r.2 == Owner::Pool).map(|r| (r.0, r.1)).collect();
+            meeting(&owned, base, end).filter(|r| r.2 == Owner::Pool).map(|r| (r.0, r.1)).collect();
         for (b, e) in cut {
             tracing::debug!(
                 base = format_args!("{b:#x}"),
@@ -1398,74 +1160,19 @@ fn own(base: usize, len: usize, kind: u32, flags: u64, protect: u32, title_place
                 by = format_args!("{base:#x}+{len:#x}"),
                 "alias pool: a reservation of it was given back: another reservation lies over it"
             );
-            owned.map.remove(&b);
+            owned.remove(&b);
             if b < base {
-                owned.map.insert(b, (base, Owner::Pool));
+                owned.insert(b, (base, Owner::Pool));
             }
             if end < e {
-                owned.map.insert(end, (e, Owner::Pool));
+                owned.insert(end, (e, Owner::Pool));
             }
-            changed = true;
         }
     }
-    if changed {
-        owned.recompute_bounds();
-        OWNED.fast.publish(&owned);
+    if seqlock_on() {
+        publish_owned(&OWNED_FAST, &owned);
     }
-}
-
-/// Rebuilds `snapshot` from `regions` for [`in_execute_read`].
-fn publish_exec_read<const INLINE: usize>(snapshot: &RangeSnapshot<INLINE>, regions: &[Region]) {
-    let mut out = [(0usize, 0usize); INLINE];
-    let mut n = 0usize;
-    for (idx, h) in regions.iter().enumerate() {
-        if h.protect & GPU_EXECUTE_READ == 0 {
-            continue;
-        }
-        let Some(h_end) = h.base.checked_add(h.len) else {
-            snapshot.publish(None);
-            return;
-        };
-        // Fast path is exact when no other reservation of smaller or equal
-        // length overlaps `h`; otherwise fall back to the full `REGIONS` scan.
-        let shadowed = regions.iter().enumerate().any(|(j, r)| {
-            j != idx
-                && r.len <= h.len
-                && r.base < h_end
-                && h.base < r.base.saturating_add(r.len)
-        });
-        if shadowed || n == INLINE {
-            snapshot.publish(None);
-            return;
-        }
-        out[n] = (h.base, h_end);
-        n += 1;
-    }
-    snapshot.publish(Some(&out[..n]));
-}
-
-/// Rebuilds `snapshot` from `regions` for [`in_graphics_heap`] and [`graphics_heap`].
-fn publish_graphics_heap<const INLINE: usize>(snapshot: &RangeSnapshot<INLINE>, regions: &[Region]) {
-    let mut raw: Vec<(usize, usize)> = regions
-        .iter()
-        .filter(|r| r.flags == GRAPHICS_HEAP)
-        .map(|r| (r.base, r.base.saturating_add(r.len)))
-        .collect();
-    raw.sort_unstable();
-    let mut runs = [(0usize, 0usize); INLINE];
-    let mut n = 0usize;
-    for (start, end) in raw {
-        if n > 0 && start <= runs[n - 1].1 {
-            runs[n - 1].1 = runs[n - 1].1.max(end);
-        } else if n < INLINE {
-            runs[n] = (start, end);
-            n += 1;
-        } else {
-            snapshot.publish(None);
-            return;
-        }
-    }
-    snapshot.publish(Some(&runs[..n]));
+    ANY_OWNED.store(!owned.is_empty(), Relaxed);
 }
 
 /// The title reserved `[base, base + len)` with these arguments of
@@ -1482,8 +1189,11 @@ pub fn reserved(base: usize, len: usize, kind: u32, flags: u64, protect: u32, ti
     own(base, len, kind, flags, protect, title_placed);
     wc_heap(base, len, kind, flags, protect);
     coherent(base, len, protect);
+    guarded(base, len, protect);
     committed_heap(base, len, kind, flags, protect);
     let mut regions = REGIONS.write().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    EPOCH_BEFORE_RESERVATION_PUBLISH.set(Some(layout_epoch()));
     if let Some(r) = regions.iter_mut().find(|r| r.base == base && r.len == len) {
         (r.kind, r.flags, r.protect) = (kind, flags, protect);
     } else {
@@ -1496,8 +1206,10 @@ pub fn reserved(base: usize, len: usize, kind: u32, flags: u64, protect: u32, ti
             counts: [const { AtomicU64::new(0) }; COUNTS],
         });
     }
-    publish_exec_read(&EXEC_READ_FAST, &regions);
-    publish_graphics_heap(&GRAPHICS_HEAP_FAST, &regions);
+    if seqlock_on() {
+        publish_regions(&EXEC_READ_FAST, &GRAPHICS_FAST, &regions);
+    }
+    protection_changed();
 }
 
 fn smallest(regions: &[Region], at: usize) -> Option<&Region> {
@@ -1542,21 +1254,19 @@ const GPU_EXECUTE_READ: u32 = 0x8000;
 /// Whether all of `[at, at + len)` lies in one reservation labelled GPU
 /// execute-read that is the smallest holding each of its bytes (no
 /// reservation with labels of its own inside it meets the range).
-#[inline]
 pub(crate) fn in_execute_read(at: usize, len: usize) -> bool {
     let end = at.saturating_add(len.max(1));
-    if let Some(hit) = EXEC_READ_FAST.contains_range(at, end, true) {
-        return hit;
+    if seqlock_on() && let Some(found) = EXEC_READ_FAST.read(|slots| {
+        floor(slots, at).is_some_and(|r| at < r.1 && end <= r.1)
+    }) {
+        return found;
     }
-    in_execute_read_slow(&REGIONS.read().unwrap_or_else(|e| e.into_inner()), at, end)
-}
-
-fn in_execute_read_slow(regions: &[Region], at: usize, end: usize) -> bool {
-    let Some(holder) = smallest(regions, at) else {
+    let regions = REGIONS.read().unwrap_or_else(|e| e.into_inner());
+    let Some(holder) = smallest(&regions, at) else {
         return false;
     };
     holder.protect & GPU_EXECUTE_READ != 0
-        && end <= holder.base.saturating_add(holder.len)
+        && end <= holder.base + holder.len
         && !regions.iter().any(|r| r.base > at && r.base < end && r.len < holder.len)
 }
 
@@ -1648,21 +1358,19 @@ pub(crate) fn with_flags(flags: u64) -> Vec<(usize, usize)> {
 const GRAPHICS_HEAP: u64 = 0x27;
 
 /// Whether `[at, end)` lies in the title's graphics heap.
-#[inline]
 pub(crate) fn in_graphics_heap(at: usize, end: usize) -> bool {
     if at >= end {
         return true;
     }
-    if let Some(hit) = GRAPHICS_HEAP_FAST.contains_range(at, end, false) {
-        return hit;
+    if seqlock_on() && let Some(found) = GRAPHICS_FAST.read(|slots| floor(slots, at).is_some_and(|r| end <= r.1)) {
+        return found;
     }
     let mut regions = with_flags(GRAPHICS_HEAP);
     regions.sort_unstable();
     let mut reached = at;
     for (base, len) in regions {
-        let region_end = base.saturating_add(len);
-        if base <= reached && region_end > reached {
-            reached = region_end;
+        if base <= reached && base + len > reached {
+            reached = base + len;
         }
     }
     reached >= end
@@ -1674,20 +1382,112 @@ pub(crate) fn in_graphics_heap(at: usize, end: usize) -> bool {
 /// The title hands memory there out anew
 /// every frame; the reservations themselves stand for the run.
 pub(crate) fn graphics_heap() -> Vec<(u64, u64)> {
-    if let Some(runs) = GRAPHICS_HEAP_FAST.copy_u64() {
+    if seqlock_on() && let Some(runs) = GRAPHICS_FAST.read(|slots| {
+        slots.iter().map(|s| (s[0].load(Relaxed) as u64, s[1].load(Relaxed) as u64)).collect()
+    }) {
         return runs;
     }
-    let mut regions = with_flags(GRAPHICS_HEAP);
+    graphics_runs(with_flags(GRAPHICS_HEAP))
+}
+
+fn graphics_runs(mut regions: Vec<(usize, usize)>) -> Vec<(u64, u64)> {
     regions.sort_unstable();
     let mut runs: Vec<(u64, u64)> = Vec::new();
     for (base, len) in regions {
-        let (start, end) = (base as u64, base.saturating_add(len) as u64);
+        let (start, end) = (base as u64, (base + len) as u64);
         match runs.last_mut() {
             Some(run) if start <= run.1 => run.1 = run.1.max(end),
             _ => runs.push((start, end)),
         }
     }
     runs
+}
+
+#[cfg(test)]
+mod seqlock_tests {
+    use super::*;
+    use std::sync::{Barrier, Mutex};
+
+    #[test]
+    fn region_writer_replaces_protection_and_falls_back_for_nested_or_overlapping_ranges() {
+        let region = |base, len, protect| Region {
+            base,
+            len,
+            kind: 0,
+            flags: GRAPHICS_HEAP,
+            protect,
+            counts: [const { AtomicU64::new(0) }; COUNTS],
+        };
+        let exec = RangeSnapshot::new();
+        let graphics = RangeSnapshot::new();
+        let mut regions = vec![region(0x2000, 0x2000, GPU_EXECUTE_READ), region(0x4000, 0x1000, 0)];
+        publish_regions(&exec, &graphics, &regions);
+        assert_eq!(exec.read(|s| floor(s, 0x2010)), Some(Some((0x2000, 0x4000, 0))));
+        assert_eq!(graphics.read(|s| floor(s, 0x2010)), Some(Some((0x2000, 0x5000, 0))));
+        regions.push(region(0x2800, 0x1000, 0));
+        publish_regions(&exec, &graphics, &regions);
+        assert_eq!(exec.read(|s| floor(s, 0x2010)), None);
+        regions[0].protect = 0;
+        publish_regions(&exec, &graphics, &regions);
+        assert_eq!(exec.read(|s| floor(s, 0x2010)), Some(None));
+    }
+
+    #[test]
+    fn eight_region_readers_never_accept_mixed_generations() {
+        const VARIANTS: [[[usize; 3]; 2]; 2] = [
+            [[0x1000, 0x2800, Owner::Pool as usize], [0x7000, 0x7800, Owner::Taken as usize]],
+            [[0x3000, 0x3800, Owner::Taken as usize], [0x5000, 0x5800, Owner::Pool as usize]],
+        ];
+        let snapshot = RangeSnapshot::<2>::new();
+        snapshot.publish(Some(VARIANTS[0].into_iter()));
+        let start = Barrier::new(10);
+        let writers = Mutex::new(());
+        let fallback = AtomicU64::new(0);
+        let hits = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            for writer in 0..2 {
+                let (snapshot, start, writers) = (&snapshot, &start, &writers);
+                scope.spawn(move || {
+                    start.wait();
+                    for i in 0..10_000 {
+                        let _writer = writers.lock().unwrap();
+                        if i % 5 == 0 {
+                            snapshot.publish(Some([[0, 0, 0]; 3].into_iter()));
+                        } else {
+                            snapshot.publish(Some(VARIANTS[(i + writer) % 2].into_iter()));
+                        }
+                    }
+                });
+            }
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..20_000 {
+                        match snapshot.read(|slots| {
+                            let values = [snapshot_range(&slots[0]), snapshot_range(&slots[1])];
+                            let gap = owned_meeting(slots, 0x2800, 0x2900).next();
+                            (values, gap)
+                        }) {
+                            Some((values, gap)) => {
+                                assert!(VARIANTS.iter().any(|variant| variant.map(|[a, b, o]| (a, b, o)) == values));
+                                assert!(gap.is_none());
+                                hits.fetch_add(1, Relaxed);
+                            }
+                            None => {
+                                fallback.fetch_add(1, Relaxed);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(hits.load(Relaxed) + fallback.load(Relaxed), 160_000);
+        snapshot.publish(Some(VARIANTS[1].into_iter()));
+        assert_eq!(snapshot.read(|s| floor(s, 0x5010)), Some(Some((0x5000, 0x5800, Owner::Pool as usize))));
+        // An interrupted writer cannot send a reader into a retry loop.
+        snapshot.sequence.fetch_add(1, Relaxed);
+        assert_eq!(snapshot.read(|s| s.len()), None);
+    }
 }
 
 /// `len` bytes at `from` were read by one of the two functions every read
@@ -1796,11 +1596,36 @@ pub(crate) fn refused(kind: Refused, at: usize, len: usize) {
 /// an ask of `[at, at + len)` made at `asker`, lies partly over a taken
 /// buffer: it is mirrored as any window, so on the card it shows title
 /// memory's bytes there and not what the GPU wrote into the buffer.
-/// Counted with [`REFUSED`] and said as an error, the first [`SAID_EACH`]
-/// one by one with the buffers met and the frame.
+/// Counted with [`REFUSED`]. Harmless while no ask reads those bytes (an
+/// ask inside the buffer gets the buffer's copy, and a view through the
+/// window reads only its own range), so said only at the debug level; an
+/// ask that reads them is [`ask_reaches_taken`].
 #[cold]
 pub(crate) fn window_over_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
     let nth = REFUSED[Refused::WindowPart as usize].fetch_add(1, Relaxed) + 1;
+    tracing::debug!(
+        at = format_args!("{at:#x}"),
+        len,
+        window = format_args!("{start:#x}+{bytes:#x}"),
+        asker = %asker,
+        nth,
+        "memory the GPU owns: a window of title memory outside buffers is made partly over a buffer the GPU \
+         owns (harmless unless an ask through it reads there)"
+    );
+}
+
+/// Asks through windows of title memory that read part of a taken buffer,
+/// since the start.
+pub(crate) static WINDOW_READS_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+/// An ask of `[at, at + len)` made at `asker`, through the window
+/// `[start, start + bytes)` of title memory outside buffers, reads part of
+/// a taken buffer: on the card it gets title memory's bytes there, not
+/// what the GPU wrote into the buffer. Counted, and said as an error, the
+/// first [`SAID_EACH`] one by one with the buffers met and the frame.
+#[cold]
+pub(crate) fn ask_reaches_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
+    let nth = WINDOW_READS_TAKEN.fetch_add(1, Relaxed) + 1;
     if nth <= SAID_EACH || nth.is_power_of_two() {
         tracing::error!(
             at = format_args!("{at:#x}"),
@@ -1809,10 +1634,10 @@ pub(crate) fn window_over_taken(at: usize, len: usize, start: usize, bytes: usiz
             asker = %asker,
             nth,
             frame = crate::frame::current(),
-            buffers = %taken_met(start, bytes),
-            "memory the GPU owns: a window of title memory outside buffers is made partly over a buffer the \
-             GPU owns: it shows title memory's bytes there, not what the GPU holds (the first 16 said, then \
-             each that doubles the count)"
+            buffers = %taken_met(at, len),
+            "memory the GPU owns: an ask through a window of title memory outside buffers reads part of a \
+             buffer the GPU owns: it gets title memory's bytes there, not what the GPU holds (the first 16 \
+             said, then each that doubles the count)"
         );
     }
 }
@@ -2007,7 +1832,7 @@ pub(crate) fn log(frames: f64) {
     }
     {
         let owned: Vec<(usize, usize)> =
-            owned_map().map.iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&s, v)| (s, v.0 - s)).collect();
+            owned_map().iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&s, v)| (s, v.0 - s)).collect();
         let [copies, bytes, windows] = crate::shadow::owned_copies();
         let refused: Vec<String> = REFUSED
             .iter()
@@ -2026,7 +1851,7 @@ pub(crate) fn log(frames: f64) {
             bytes as f64 / 1e6,
             if refused.is_empty() { "nothing went through title memory".to_owned() } else { refused.join("; ") },
         );
-        if EVER_TAKEN.load(Relaxed) || STALE[0].load(Relaxed) > 0 {
+        if ANY_TAKEN.load(Relaxed) || STALE[0].load(Relaxed) > 0 {
             let frame = [STALE[2].swap(0, Relaxed), STALE[3].swap(0, Relaxed)];
             let readers = stale_readers();
             tracing::debug!(
@@ -2046,231 +1871,651 @@ pub(crate) fn log(frames: f64) {
     }
 }
 
+/// Which kind of memory a title reservation is, by its XMem flags and console protection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReservationClass {
+    CpuOnly,
+    GpuProtect,
+    GraphicsFlag,
+    Alloc32Bit,
+}
+
+const CLASSES: usize = 4;
+const XMEM_GPU_REACHES: u64 = 2;
+const XMEM_ADDRESS_32BIT: u64 = 4;
+const CONSOLE_GPU_PROTECTION: u32 = 0x7_f800;
+
+impl ReservationClass {
+    /// Classifies `XMemVirtualAlloc` flags and protection: 32-bit memory first, then memory the
+    /// GPU reaches by flag, then memory with console GPU protection bits (0x800 to 0x40000).
+    pub const fn of(flags: u64, protect: u32) -> Self {
+        if flags & XMEM_ADDRESS_32BIT != 0 {
+            Self::Alloc32Bit
+        } else if flags & XMEM_GPU_REACHES != 0 {
+            Self::GraphicsFlag
+        } else if protect & CONSOLE_GPU_PROTECTION != 0 {
+            Self::GpuProtect
+        } else {
+            Self::CpuOnly
+        }
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The class as the census logs name it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CpuOnly => "cpu_only",
+            Self::GpuProtect => "gpu_protect",
+            Self::GraphicsFlag => "graphics_flag",
+            Self::Alloc32Bit => "alloc_32bit",
+        }
+    }
+}
+
+/// A reservation's boot-stable identity for `LARP_XMEM_LP_ARENAS`: its size, XMem flags and
+/// console protection, written `<size>:<flags>:<protect>` in hex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LpSignature {
+    pub len: usize,
+    pub flags: u64,
+    pub protect: u32,
+}
+
+impl LpSignature {
+    /// Parses a comma-separated list of signatures, skipping malformed entries.
+    pub fn parse_list(value: &str) -> Vec<Self> {
+        value.split(',').filter_map(|entry| Self::parse(entry.trim())).collect()
+    }
+
+    fn parse(entry: &str) -> Option<Self> {
+        let mut parts = entry.split(':');
+        let hex = |part: Option<&str>| {
+            let part = part?.trim();
+            u64::from_str_radix(part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")).unwrap_or(part), 16).ok()
+        };
+        let (len, flags, protect) = (hex(parts.next())?, hex(parts.next())?, hex(parts.next())?);
+        if parts.next().is_some() || len == 0 {
+            return None;
+        }
+        Some(Self { len: usize::try_from(len).ok()?, flags, protect: u32::try_from(protect).ok()? })
+    }
+}
+
+impl std::fmt::Display for LpSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#x}:{:#x}:{:#x}", self.len, self.flags, self.protect)
+    }
+}
+
+/// A reservation `larp_hle` made at an address of its choosing, for the census.
+#[derive(Clone, Copy, Debug)]
+pub struct CensusReservation {
+    pub base: usize,
+    pub len: usize,
+    pub committed: usize,
+    pub class: ReservationClass,
+    pub dropped_watch: bool,
+    pub large_pages: bool,
+    pub aligned_2m: bool,
+    pub alloc_kind: u32,
+    pub flags: u64,
+    pub protect: u32,
+    pub write_watch: bool,
+    pub lp_eligible: bool,
+}
+
+/// High bit of [`CensusEntry::committed_and_asked`] marks the reservation asked,
+/// linearizing first-ask against concurrent commits without double-counting.
+const CENSUS_ASKED_BIT: u64 = 1u64 << 63;
+
+struct CensusEntry {
+    end: usize,
+    class: ReservationClass,
+    committed_and_asked: AtomicU64,
+    dropped_watch: bool,
+    misses: AtomicU64,
+    ordinal: u64,
+    upfront: usize,
+    large_pages: bool,
+    alloc_kind: u32,
+    flags: u64,
+    protect: u32,
+    write_watch: bool,
+    lp_eligible: bool,
+    asked_calls: AtomicU64,
+    asked_bytes: AtomicU64,
+}
+
+struct ClassCounts {
+    reservations: AtomicU64,
+    committed: AtomicU64,
+    asked_reservations: AtomicU64,
+    asked_committed: AtomicU64,
+}
+
+static CENSUS_DETAIL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static CENSUS: RwLock<BTreeMap<usize, CensusEntry>> = RwLock::new(BTreeMap::new());
+static CLASS_COUNTS: [ClassCounts; CLASSES] = [const {
+    ClassCounts {
+        reservations: AtomicU64::new(0),
+        committed: AtomicU64::new(0),
+        asked_reservations: AtomicU64::new(0),
+        asked_committed: AtomicU64::new(0),
+    }
+}; CLASSES];
+static DROPPED_WATCH_BYTES: AtomicU64 = AtomicU64::new(0);
+static LARGE_PAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+static ALIGNED_2M_BYTES: AtomicU64 = AtomicU64::new(0);
+static WATCH_MISS_UNWATCHED: AtomicU64 = AtomicU64::new(0);
+static SLAB_UNDER_SHADOW: AtomicU64 = AtomicU64::new(0);
+static UNANSWERED_OTHER: AtomicU64 = AtomicU64::new(0);
+static CENSUS_PRESENTS: AtomicU64 = AtomicU64::new(0);
+static CENSUS_ORDINAL: AtomicU64 = AtomicU64::new(0);
+static CENSUS_EXTRA: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::new();
+const RESERVATION_ROWS_MOST: usize = 64;
+const REGION_WALK_MOST: usize = 4096;
+
+/// Bytes of physical pages mapped at exactly one address and at several, `None` while the
+/// mapping table is busy.
+pub type SectionSharing = fn() -> Option<(u64, u64)>;
+
+static SECTION_SHARING: std::sync::OnceLock<SectionSharing> = std::sync::OnceLock::new();
+
+/// `larp_hle` gives the way to measure how its physical sections are aliased.
+pub fn section_sharing_from(sharing: SectionSharing) {
+    let _ = SECTION_SHARING.set(sharing);
+}
+
+/// `larp_hle` gives rows it logs after each `xmem_lp_reservations` table, such as its sections.
+pub fn census_extra_from(extra: fn(&'static str)) {
+    let _ = CENSUS_EXTRA.set(extra);
+}
+
+/// Records a reservation for the census, forgetting earlier ones it overlaps: the title
+/// released those itself.
+pub fn census_reserved(r: CensusReservation) {
+    if r.len == 0 {
+        return;
+    }
+    // Resolve the option before a journal caller can see a census row.
+    census_detail();
+    let end = r.base.saturating_add(r.len);
+    {
+        let mut census = CENSUS.write().unwrap_or_else(|e| e.into_inner());
+        let stale: Vec<usize> =
+            census.range(..end).rev().take_while(|(_, e)| e.end > r.base).map(|(&at, _)| at).collect();
+        for at in stale {
+            census.remove(&at);
+        }
+        census.insert(
+            r.base,
+            CensusEntry {
+                end,
+                class: r.class,
+                committed_and_asked: AtomicU64::new((r.committed as u64) & !CENSUS_ASKED_BIT),
+                dropped_watch: r.dropped_watch,
+                misses: AtomicU64::new(0),
+                ordinal: CENSUS_ORDINAL.fetch_add(1, Relaxed),
+                upfront: r.committed,
+                large_pages: r.large_pages,
+                alloc_kind: r.alloc_kind,
+                flags: r.flags,
+                protect: r.protect,
+                write_watch: r.write_watch,
+                lp_eligible: r.lp_eligible,
+                asked_calls: AtomicU64::new(0),
+                asked_bytes: AtomicU64::new(0),
+            },
+        );
+    }
+    let counts = &CLASS_COUNTS[r.class.index()];
+    counts.reservations.fetch_add(1, Relaxed);
+    counts.committed.fetch_add(r.committed as u64, Relaxed);
+    if r.dropped_watch {
+        DROPPED_WATCH_BYTES.fetch_add(r.committed as u64, Relaxed);
+    }
+    if r.large_pages {
+        LARGE_PAGE_BYTES.fetch_add(r.committed as u64, Relaxed);
+    }
+    if r.aligned_2m {
+        ALIGNED_2M_BYTES.fetch_add(r.len as u64, Relaxed);
+    }
+}
+
+fn census_meeting(census: &BTreeMap<usize, CensusEntry>, start: usize, end: usize) -> impl Iterator<Item = (usize, &CensusEntry)> {
+    census.range(..end).rev().map(|(&base, e)| (base, e)).take_while(move |(_, e)| e.end > start)
+}
+
+pub(crate) fn census_asked(start: usize, end: usize) {
+    if CENSUS_DETAIL.get() != Some(&true) {
+        return;
+    }
+    let census = CENSUS.read().unwrap_or_else(|e| e.into_inner());
+    for (base, e) in census_meeting(&census, start, end) {
+        e.asked_calls.fetch_add(1, Relaxed);
+        e.asked_bytes.fetch_add(end.min(e.end).saturating_sub(start.max(base)) as u64, Relaxed);
+        let prev = e.committed_and_asked.fetch_or(CENSUS_ASKED_BIT, Relaxed);
+        if prev & CENSUS_ASKED_BIT == 0 {
+            let counts = &CLASS_COUNTS[e.class.index()];
+            counts.asked_reservations.fetch_add(1, Relaxed);
+            counts.asked_committed.fetch_add(prev, Relaxed);
+        }
+    }
+}
+
+/// Records `bytes` committed at `at` inside a reservation the census already holds.
+pub fn census_committed(at: usize, bytes: usize) {
+    let census = CENSUS.read().unwrap_or_else(|e| e.into_inner());
+    let Some((_, e)) = census_meeting(&census, at, at.saturating_add(1)).next() else {
+        return;
+    };
+    let added = (bytes as u64) & !CENSUS_ASKED_BIT;
+    let prev = e.committed_and_asked.fetch_add(added, Relaxed);
+    let counts = &CLASS_COUNTS[e.class.index()];
+    counts.committed.fetch_add(added, Relaxed);
+    if prev & CENSUS_ASKED_BIT != 0 {
+        counts.asked_committed.fetch_add(added, Relaxed);
+    }
+}
+
+pub(crate) fn census_unanswered(start: usize, end: usize) {
+    let census = CENSUS.read().unwrap_or_else(|e| e.into_inner());
+    let mut dropped = false;
+    for (_, e) in census_meeting(&census, start, end).filter(|(_, e)| e.dropped_watch) {
+        e.misses.fetch_add(1, Relaxed);
+        dropped = true;
+    }
+    drop(census);
+    if dropped {
+        WATCH_MISS_UNWATCHED.fetch_add(1, Relaxed);
+    } else if larp_core::large_pages::overlaps_guest_slab(start, end) {
+        SLAB_UNDER_SHADOW.fetch_add(1, Relaxed);
+    } else {
+        UNANSWERED_OTHER.fetch_add(1, Relaxed);
+    }
+}
+
+/// Refreshes asked of memory whose write watch the census policy dropped. Any is a policy bug.
+pub fn watch_miss_unwatched() -> u64 {
+    WATCH_MISS_UNWATCHED.load(Relaxed)
+}
+
+/// The census misses of the reservation starting at `base`, `None` if it is not recorded.
+pub fn census_misses_at(base: usize) -> Option<u64> {
+    let census = CENSUS.read().unwrap_or_else(|e| e.into_inner());
+    census.get(&base).map(|e| e.misses.load(Relaxed))
+}
+
+/// Counts a present and logs the census at the first one.
+pub fn census_tick() {
+    let presents = CENSUS_PRESENTS.fetch_add(1, Relaxed) + 1;
+    if presents == 1 {
+        log_census("first_present");
+    } else if presents >= 1024 && presents.is_power_of_two() && crate::perf_flags::uma_census() {
+        log_census("periodic");
+        if census_detail() {
+            log_census_reservations("periodic");
+        }
+    }
+}
+
+/// One live census reservation as the `xmem_lp_reservation` rows report it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReservationRow {
+    pub ordinal: u64,
+    pub base: usize,
+    pub len: usize,
+    pub committed: u64,
+    pub upfront: usize,
+    pub class: ReservationClass,
+    pub alloc_kind: u32,
+    pub flags: u64,
+    pub protect: u32,
+    pub write_watch: bool,
+    pub dropped_watch: bool,
+    pub large_pages: bool,
+    pub lp_eligible: bool,
+    pub asked: bool,
+    pub asked_calls: u64,
+    pub asked_bytes: u64,
+    pub misses: u64,
+}
+
+impl ReservationRow {
+    /// The row's identity for `LARP_XMEM_LP_ARENAS`.
+    pub const fn signature(&self) -> LpSignature {
+        LpSignature { len: self.len, flags: self.flags, protect: self.protect }
+    }
+}
+
+/// The reservations the census holds now, in address order.
+pub fn census_rows() -> Vec<ReservationRow> {
+    let census = CENSUS.read().unwrap_or_else(|e| e.into_inner());
+    census
+        .iter()
+        .map(|(&base, e)| {
+            let committed_and_asked = e.committed_and_asked.load(Relaxed);
+            ReservationRow {
+                ordinal: e.ordinal,
+                base,
+                len: e.end - base,
+                committed: committed_and_asked & !CENSUS_ASKED_BIT,
+                upfront: e.upfront,
+                class: e.class,
+                alloc_kind: e.alloc_kind,
+                flags: e.flags,
+                protect: e.protect,
+                write_watch: e.write_watch,
+                dropped_watch: e.dropped_watch,
+                large_pages: e.large_pages,
+                lp_eligible: e.lp_eligible,
+                asked: committed_and_asked & CENSUS_ASKED_BIT != 0,
+                asked_calls: e.asked_calls.load(Relaxed),
+                asked_bytes: e.asked_bytes.load(Relaxed),
+                misses: e.misses.load(Relaxed),
+            }
+        })
+        .collect()
+}
+
+/// Logs one `xmem_lp_reservations` header and an `xmem_lp_reservation` row per live census
+/// reservation, with its committed bytes and 2 MiB backing measured now, then `larp_hle`'s rows.
+pub fn log_census_reservations(when: &'static str) {
+    let rows = census_rows();
+    let mib = |v: u64| v as f64 / (1u64 << 20) as f64;
+    let arena = larp_core::large_pages::mimalloc_arena_fresh_probe();
+    tracing::info!(
+        when,
+        rows = rows.len(),
+        shown = rows.len().min(RESERVATION_ROWS_MOST),
+        lp_arenas = lp_arena_signatures().len(),
+        mimalloc_arena_mib = arena.arena_len >> 20,
+        mimalloc_fresh_64k_in_arena = arena.inside[0],
+        mimalloc_fresh_1m_in_arena = arena.inside[1],
+        mimalloc_fresh_8m_in_arena = arena.inside[2],
+        "xmem_lp_reservations"
+    );
+    for row in rows.iter().take(RESERVATION_ROWS_MOST) {
+        let live = larp_core::large_pages::allocation_state(row.base, row.len, REGION_WALK_MOST);
+        let proof = larp_core::large_pages::verify_large_page_va(row.base as *const u8, row.len);
+        tracing::info!(
+            when,
+            idx = row.ordinal,
+            base = format_args!("{:#x}", row.base),
+            reserved_mib = mib(row.len as u64),
+            committed_mib = mib(row.committed),
+            committed_now_mib = mib(live.committed as u64),
+            upfront_commit_mib = mib(row.upfront as u64),
+            regions = live.regions,
+            walk_truncated = live.truncated,
+            alive = live.alive,
+            class = row.class.label(),
+            write_watch = row.write_watch,
+            dropped_watch = row.dropped_watch,
+            large_pages = row.large_pages,
+            lp_large_slots = proof.large_slots,
+            lp_small_slots = proof.small_slots,
+            lp_eligible = row.lp_eligible,
+            asked = row.asked,
+            asked_calls = row.asked_calls,
+            asked_traffic_mib = mib(row.asked_bytes),
+            misses = row.misses,
+            alloc_kind = format_args!("{:#x}", row.alloc_kind),
+            alloc_flags = format_args!("{:#x}", row.flags),
+            alloc_protect = format_args!("{:#x}", row.protect),
+            sig = %row.signature(),
+            "xmem_lp_reservation"
+        );
+    }
+    if let Some(extra) = CENSUS_EXTRA.get() {
+        extra(when);
+    }
+    if let Some(probe) = larp_core::large_pages::placeholder_probe_once() {
+        tracing::info!(
+            when,
+            write_watch = %probe.write_watch.label(),
+            commit_after_reserve = %probe.commit_after_reserve.label(),
+            replace_private = %probe.replace_private.label(),
+            replace_section_view = %probe.replace_section_view.label(),
+            section_view = %probe.section_view.label(),
+            "xmem_lp_placeholder_probe"
+        );
+    }
+}
+
+/// Whether the heavy per-reservation census rows are wanted: `LARP_XMEM_LP_CENSUS_DETAIL` is on or
+/// `LARP_XMEM_LP_ARENAS` is set.
+pub fn census_detail() -> bool {
+    *CENSUS_DETAIL.get_or_init(|| {
+        census_detail_on(
+            std::env::var("LARP_XMEM_LP_CENSUS_DETAIL").ok().as_deref(),
+            std::env::var("LARP_XMEM_LP_ARENAS").ok().as_deref(),
+        )
+    })
+}
+
+fn census_detail_on(detail: Option<&str>, lp_arenas: Option<&str>) -> bool {
+    crate::perf_flags::flag_on_with_default(detail, false) || lp_arenas.is_some_and(|v| !v.trim().is_empty())
+}
+
+/// The signatures `LARP_XMEM_LP_ARENAS` selects for 2 MiB arenas, empty when it is unset.
+pub fn lp_arena_signatures() -> &'static [LpSignature] {
+    static SIGNATURES: std::sync::OnceLock<Vec<LpSignature>> = std::sync::OnceLock::new();
+    SIGNATURES.get_or_init(|| std::env::var("LARP_XMEM_LP_ARENAS").map(|v| LpSignature::parse_list(&v)).unwrap_or_default())
+}
+
+/// Logs one `xmem_lp_census` line.
+pub fn log_census(when: &'static str) {
+    let pruned_slabs = larp_core::large_pages::prune_released_guest_slabs();
+    let mib = |v: u64| v as f64 / (1u64 << 20) as f64;
+    let class = |c: ReservationClass| {
+        let counts = &CLASS_COUNTS[c.index()];
+        (
+            counts.reservations.load(Relaxed),
+            mib(counts.committed.load(Relaxed)),
+            counts.asked_reservations.load(Relaxed),
+            mib(counts.asked_committed.load(Relaxed)),
+        )
+    };
+    let (cpu_n, cpu_mib, cpu_asked_n, cpu_asked_mib) = class(ReservationClass::CpuOnly);
+    let (gp_n, gp_mib, gp_asked_n, gp_asked_mib) = class(ReservationClass::GpuProtect);
+    let (gf_n, gf_mib, gf_asked_n, gf_asked_mib) = class(ReservationClass::GraphicsFlag);
+    let (lo_n, lo_mib, lo_asked_n, lo_asked_mib) = class(ReservationClass::Alloc32Bit);
+    let sections = SECTION_SHARING.get().and_then(|sharing| sharing());
+    let live = CENSUS.read().unwrap_or_else(|e| e.into_inner()).len();
+    tracing::info!(
+        when,
+        live,
+        asked_tracking = census_detail(),
+        cpu_only_n = cpu_n, cpu_only_committed_mib = cpu_mib, cpu_only_asked_n = cpu_asked_n, cpu_only_asked_mib = cpu_asked_mib,
+        gpu_protect_n = gp_n, gpu_protect_committed_mib = gp_mib, gpu_protect_asked_n = gp_asked_n, gpu_protect_asked_mib = gp_asked_mib,
+        graphics_flag_n = gf_n, graphics_flag_committed_mib = gf_mib, graphics_flag_asked_n = gf_asked_n, graphics_flag_asked_mib = gf_asked_mib,
+        alloc_32bit_n = lo_n, alloc_32bit_committed_mib = lo_mib, alloc_32bit_asked_n = lo_asked_n, alloc_32bit_asked_mib = lo_asked_mib,
+        dropped_watch_mib = mib(DROPPED_WATCH_BYTES.load(Relaxed)),
+        large_page_arena_mib = mib(LARGE_PAGE_BYTES.load(Relaxed)),
+        aligned_2m_mib = mib(ALIGNED_2M_BYTES.load(Relaxed)),
+        watch_miss_unwatched = WATCH_MISS_UNWATCHED.load(Relaxed),
+        slab_under_shadow = SLAB_UNDER_SHADOW.load(Relaxed),
+        unanswered_other = UNANSWERED_OTHER.load(Relaxed),
+        section_single_mib = sections.map(|s| mib(s.0)),
+        section_aliased_mib = sections.map(|s| mib(s.1)),
+        pruned_slabs,
+        "xmem_lp_census"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Barrier, mpsc};
-    use std::time::Duration;
 
-    const TIMEOUT: Duration = Duration::from_secs(10);
-
+    /// The title places its pool at the same address again after a reset of
+    /// its renderer: a new placement, though the reservation's range is
+    /// held already (`crate::poolheap` lays the pool out anew for it).
     #[test]
-    fn reservation_labels_match_only_the_wc_tuple_and_coherent_bit() {
-        assert!(is_wc_heap(0x2000_3000, 0x283, 0x2404));
-        assert!(!is_wc_heap(0x2000_2000, 0x283, 0x2404));
-        assert!(!is_wc_heap(0x2000_3000, 0x183, 0x2404));
-        assert!(!is_wc_heap(0x2000_3000, 0x283, 0x2004));
-        assert!(!is_coherent(0x2404));
-        assert!(!is_coherent(!0x2_0000));
-        assert!(is_coherent(0x2_0000));
-        assert!(is_coherent(0x2_2004));
-        assert!(is_coherent(u32::MAX));
+    fn the_pool_reserved_again_at_the_same_address_is_a_new_placement() {
+        // Addresses no other test has, never read or written.
+        let (base, len) = (0x7100_0000_0000usize, 0x1000_0000usize);
+        let (kind, flags, protect) = POOL;
+        let before = pool_placements();
+        own(base, len, kind, flags, protect, false);
+        let first = pool_placements();
+        own(base, len, kind, flags, protect, false);
+        let second = pool_placements();
+        assert!(before < first && first < second, "{before} {first} {second}");
+        assert_eq!(pool_range_of(base + 0x1000), Some((base, base + len)));
     }
 
     #[test]
-    fn range_set_matches_reservation_vector_after_each_insert() {
-        fn check<const N: usize>() {
-            let set = RangeSet::<N>::new();
-            let mut old = Vec::<(usize, usize)>::new();
-            let max = usize::MAX;
-            let inputs = [
-                (12, 0), (max - 1, 2), (16, 8), (16, 8), (18, 2), (24, 8),
-                (20, 8), (12, 8), (8, 32), (0, 4), (max - 8, 8), (max, 1),
-            ];
-            for (base, len) in inputs {
-                let insert = len != 0 && base.checked_add(len).is_some_and(|end| {
-                    !old.iter().any(|&(b, n)| b <= base && end <= b + n)
-                });
-                assert_eq!(set.add(base, len), insert, "add({base}, {len})");
-                if insert {
-                    old.push((base, len));
-                }
-                assert!(set.ranges().eq(old.iter().map(|&(b, n)| (b, b + n))));
-                for at in (0..=41).chain(max - 9..=max) {
-                    for len in [0, 1, 2, 4, 8, 9, 16, 32, max] {
-                        let end = at.saturating_add(len.max(1));
-                        let inside = old.iter().any(|&(b, n)| b <= at && end <= b + n);
-                        let meets = old.iter().any(|&(b, n)| b < end && at < b + n);
-                        assert_eq!(set.contains(at, len), inside, "contains({at}, {len})");
-                        assert_eq!(set.meets(at, len), meets, "meets({at}, {len})");
-                    }
-                }
-                let windows = [(0, max), (14, 30), (21, 23), (24, 24), (32, 16), (max - 4, max)];
-                for (from, to) in windows {
-                    let mut expected = Vec::new();
-                    for &(b, n) in &old {
-                        let clipped = (from.max(b), to.min(b + n));
-                        if clipped.0 < clipped.1 {
-                            expected.push(clipped);
-                        }
-                    }
-                    expected.sort_unstable();
-                    assert_eq!(set.parts(from, to), expected);
-                }
-            }
-        }
-        check::<1>();
-        check::<2>();
-        check::<8>();
+    fn range_set_inline_and_overflow_contains_and_meets() {
+        let set: RangeSet<2> = RangeSet::new();
+        assert!(!set.contains(0x1000, 0x100));
+        assert!(!set.meets(0x1000, 0x100));
+
+        assert!(set.add(0x1000, 0x1000));
+        // Duplicate or sub-range must be ignored.
+        assert!(!set.add(0x1200, 0x400));
+        assert_eq!(set.count.load(Relaxed), 1);
+
+        assert!(set.contains(0x1000, 0x1000));
+        assert!(set.contains(0x1FFF, 0));
+        assert!(!set.contains(0x2000, 0));
+        assert!(!set.contains(0x1800, 0x1000));
+        assert!(set.meets(0x1800, 0x1000));
+        assert!(set.meets(0x0800, 0x0801));
+        assert!(!set.meets(0x0800, 0x0800));
+
+        // Fill second inline slot and spill a third into overflow.
+        assert!(set.add(0x4000, 0x1000));
+        assert!(set.add(0x8000, 0x2000));
+        assert_eq!(set.count.load(Relaxed), 3);
+        assert!(!set.add(0x8100, 0x100));
+
+        assert!(set.contains(0x4000, 0x100));
+        assert!(set.contains(0x8000, 0x2000));
+        assert!(set.meets(0x9FFF, 0x100));
+        assert!(!set.meets(0xA000, 0x100));
+
+        // Near usize::MAX must saturate cleanly without overflow.
+        assert!(set.add(usize::MAX - 0xFF, 0x100));
+        assert!(set.contains(usize::MAX - 0xFF, 0xFF));
+        assert!(!set.contains(usize::MAX - 0x100, 0x100));
     }
 
     #[test]
-    fn range_set_allocates_only_on_new_page_boundaries() {
-        let set = RangeSet::<8>::new();
-        for count in 1..=17 {
-            let base = count * 16;
-            assert!(set.add(base, 8));
-            assert!(!set.add(base + 1, 7));
-            assert_eq!(set.ranges().len(), count);
-            assert!(set.contains(16, 8));
-            assert!(set.contains(base, 8));
-            assert!(!set.meets(base + 8, 8));
-            let mut page = &set.first;
-            for _ in 0..(count - 1) / 8 {
-                page = page.next.get().unwrap();
-            }
-            assert!(page.next.get().is_none(), "extra page at {count}");
-            assert!(set.ranges().eq((1..=count).map(|i| (16 * i, 16 * i + 8))));
-        }
-    }
+    fn range_set_concurrent_publish_and_overflow_stress() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicBool;
 
-    #[test]
-    fn range_set_readers_ignore_unpublished_page_and_partial_pair() {
-        let set = Arc::new(RangeSet::<1>::new());
-        assert!(set.add(10, 10));
-        let before = set.ranges();
-        let writer = set.writer.lock().unwrap();
-        let page = set.first.next.get_or_init(|| Box::new(Page::new()));
-        let slot = &page.slots[0];
-        let check_reader = |published: bool| {
-            let start = Arc::new(Barrier::new(2));
-            let (ready, reader) = (start.clone(), set.clone());
-            let (tx, rx) = mpsc::sync_channel(1);
-            let thread = std::thread::spawn(move || {
-                ready.wait();
-                assert!(reader.contains(10, 10));
-                assert_eq!(reader.meets(20, 30), published);
-                assert_eq!(reader.contains(40, 10), published);
-                assert!(!reader.contains(60, 1));
-                tx.send(reader.parts(0, 100)).unwrap();
-            });
-            start.wait();
-            let expected = if published { &[(10, 20), (40, 50)][..] } else { &[(10, 20)][..] };
-            assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), expected);
-            thread.join().unwrap();
-        };
-        check_reader(false); // The link alone cannot extend the prefix.
-        // Simulate a stale end left by an interrupted append. Combining it
-        // with the new base would incorrectly cover address 60.
-        slot.1.store(100, Relaxed);
-        slot.0.store(40, Relaxed);
-        check_reader(false);
-        slot.1.store(50, Relaxed);
-        check_reader(false);
-        set.published.store(2, Release);
-        drop(writer);
-        assert!(before.eq([(10, 20)]));
-        check_reader(true);
-    }
-
-    #[test]
-    fn range_set_recovers_from_poison_before_publication() {
-        let set = RangeSet::<1>::new();
-        assert!(set.add(10, 10));
-        let interrupted = std::panic::catch_unwind(|| {
-            let _writer = set.writer.lock().unwrap();
-            let page = set.first.next.get_or_init(|| Box::new(Page::new()));
-            page.slots[0].0.store(30, Relaxed);
-            page.slots[0].1.store(100, Relaxed);
-            panic!("interrupted before publishing");
-        });
-        assert!(interrupted.is_err() && set.writer.is_poisoned());
-        assert!(set.ranges().eq([(10, 20)]));
-        assert!(set.add(50, 10));
-        assert!(!set.add(51, 1));
-        assert!(set.ranges().eq([(10, 20), (50, 60)]));
-        assert!(!set.meets(60, 40));
-    }
-
-    #[test]
-    fn range_set_concurrent_prefixes_are_complete_and_monotonic() {
+        const ROUNDS: usize = 32;
+        const WRITERS: usize = 2;
         const READERS: usize = 4;
-        const ROUNDS: usize = 128;
-        let set = Arc::new(RangeSet::<2>::new());
-        let start = Arc::new(Barrier::new(READERS + 2));
-        let (tx, rx) = mpsc::sync_channel(READERS + 2);
-        let mut threads = Vec::new();
-        // Each round both writers try the same interval, then add distinct
-        // partial overlaps. All intervals have equal length, so only identical
-        // attempts can be rejected, regardless of the order of the two lanes.
-        let mut oracle = Vec::new();
-        for i in 1..=ROUNDS {
-            for offset in [0, 4, 8] {
-                let base = i * 32 + offset;
-                oracle.push((base, base + 16));
-            }
-        }
-        for lane in [4, 8] {
-            let (set, start, tx) = (set.clone(), start.clone(), tx.clone());
-            threads.push(std::thread::spawn(move || {
-                start.wait();
-                let mut wins = 0;
-                for i in 1..=ROUNDS {
-                    let base = i * 32;
-                    wins += usize::from(set.add(base, 16));
-                    if i == 1 {
-                        start.wait();
-                    }
-                    assert!(set.add(base + lane, 16));
-                }
-                tx.send(wins).unwrap();
-            }));
-        }
-        for _ in 0..READERS {
-            let (set, start, tx) = (set.clone(), start.clone(), tx.clone());
-            let oracle = oracle.clone();
-            threads.push(std::thread::spawn(move || {
-                let mut prior = Vec::new();
-                let mut seen = vec![false; oracle.len()];
-                let deadline = std::time::Instant::now() + TIMEOUT;
-                start.wait();
-                // Capture an initial prefix before either writer can proceed
-                // beyond the first identical insert.
-                let first = set.ranges();
-                start.wait();
-                let mut prefix: Vec<_> = first.collect();
-                assert!(prefix.len() <= 1);
-                loop {
-                    assert!(prefix.starts_with(&prior));
-                    for pair in &prefix[prior.len()..] {
-                        let index = oracle.binary_search(pair).expect("torn or missing pair");
-                        assert!(!seen[index], "duplicate reservation");
-                        seen[index] = true;
-                        if index % 3 != 0 {
-                            assert!(seen[index - index % 3], "missing shared interval");
-                            if index >= 3 {
-                                assert!(seen[index - 3], "missing predecessor");
+        // Exceeds HEAP_INLINE (8) so every round crosses the inline-to-overflow boundary.
+        const TOTAL: usize = HEAP_INLINE * 3;
+        const STRIDE: usize = 0x10_0000;
+        const LEN: usize = 0x1000;
+
+        for _ in 0..ROUNDS {
+            let set: RangeSet<HEAP_INLINE> = RangeSet::new();
+            let published: [AtomicBool; TOTAL] = [const { AtomicBool::new(false) }; TOTAL];
+            let done = AtomicBool::new(false);
+            let writers_done = AtomicUsize::new(0);
+            let start = Barrier::new(WRITERS + READERS);
+
+            let (set_ref, published_ref, done_ref, writers_done_ref, start_ref) =
+                (&set, &published, &done, &writers_done, &start);
+
+            std::thread::scope(|s| {
+                for r in 0..READERS {
+                    s.spawn(move || {
+                        let mut seen = [false; TOTAL];
+                        start_ref.wait();
+                        let mut iter = 0usize;
+                        loop {
+                            let finished = done_ref.load(Acquire);
+                            // Low address below all ranges catches torn `(0, end)` slot visibility.
+                            assert!(!set_ref.contains(0x1000, 0x100));
+                            assert!(!set_ref.meets(0x1000, 0x100));
+
+                            for k in 0..TOTAL {
+                                let base = (k + 1) * STRIDE;
+                                let gap = base + LEN + 0x1000;
+                                assert!(!set_ref.contains(gap, 0x100));
+                                assert!(!set_ref.meets(gap, 0x100));
+
+                                let was_published = published_ref[k].load(Acquire);
+                                let has = set_ref.contains(base, LEN);
+                                let touches = set_ref.meets(base + LEN / 2, LEN);
+                                if was_published {
+                                    assert!(has, "published range {k} missing from contains");
+                                    assert!(touches, "published range {k} missing from meets");
+                                }
+                                if seen[k] {
+                                    assert!(has, "previously visible range {k} disappeared");
+                                }
+                                if has {
+                                    seen[k] = true;
+                                    // Exact boundaries must never be torn.
+                                    assert!(set_ref.contains(base, 0));
+                                    assert!(set_ref.contains(base + LEN - 1, 0));
+                                    assert!(!set_ref.contains(base + LEN, 0));
+                                    assert!(!set_ref.meets(base - 0x100, 0x100));
+                                }
+                            }
+
+                            iter += 1;
+                            if finished && iter > 2 {
+                                break;
+                            }
+                            if (iter + r).is_multiple_of(8) {
+                                std::thread::yield_now();
                             }
                         }
-                    }
-                    if prefix.len() == oracle.len() {
-                        break;
-                    }
-                    prior = prefix;
-                    assert!(std::time::Instant::now() < deadline);
-                    std::thread::yield_now();
-                    prefix = set.ranges().collect();
+                        assert!(seen.iter().all(|&ok| ok));
+                    });
                 }
-                tx.send(0).unwrap();
-            }));
+
+                for w in 0..WRITERS {
+                    s.spawn(move || {
+                        start_ref.wait();
+                        for k in (w..TOTAL).step_by(WRITERS) {
+                            let base = (k + 1) * STRIDE;
+                            assert!(set_ref.add(base, LEN));
+                            // Duplicate/sub-range insert under contention must be a no-op.
+                            assert!(!set_ref.add(base + 0x100, 0x200));
+                            published_ref[k].store(true, Release);
+                        }
+                        if writers_done_ref.fetch_add(1, Release) + 1 == WRITERS {
+                            done_ref.store(true, Release);
+                        }
+                    });
+                }
+            });
+
+            assert_eq!(set.count.load(Acquire), TOTAL);
+            for k in 0..TOTAL {
+                let base = (k + 1) * STRIDE;
+                assert!(set.contains(base, LEN));
+                assert!(set.meets(base + LEN - 1, 0x100));
+                assert!(!set.contains(base + LEN, 1));
+            }
         }
-        drop(tx);
-        let wins: usize = (0..threads.len()).map(|_| rx.recv_timeout(TIMEOUT).unwrap()).sum();
-        for thread in threads {
-            thread.join().unwrap();
-        }
-        assert_eq!(wins, ROUNDS);
-        assert_eq!(set.parts(0, usize::MAX), oracle);
+    }
+
+    #[test]
+    fn untake_clears_any_taken_when_last_buffer_released() {
+        let base = 0x5555_0000_0000usize;
+        assert!(take(base, 0x1000));
+        assert!(ANY_TAKEN.load(Acquire));
+        assert!(in_taken(base, 0x1000));
+        assert!(touches_taken(base + 0x800, 0x1000));
+        assert!(untake(base));
+        assert!(!in_taken(base, 0x1000));
+        assert!(!touches_taken(base, 0x1000));
+        // (Not that `ANY_TAKEN` is clear: other tests of this binary take and
+        // untake buffers of their own meanwhile.)
     }
 
     #[test]
@@ -2282,8 +2527,6 @@ mod tests {
             assert_ne!(taken_epoch(), epoch);
             epoch = taken_epoch();
         }
-        // Removing the interior range leaves both outer bounds unchanged.
-        // Releasing the last one clears the taken span.
         for start in [base + 0x1000, base, base + 0x2000] {
             assert!(untake(start));
             assert_ne!(taken_epoch(), epoch);
@@ -2292,586 +2535,321 @@ mod tests {
     }
 
     #[test]
-    fn cached_predecessor_reuses_only_proven_ends_and_expires_on_interior_changes() {
-        let idx = OwnedIndex::new();
-        let last = std::cell::Cell::new(None);
-        let query = |end| idx.predecessor_with(idx.fast.snapshot().unwrap().seq, end, &last);
-        {
-            let mut table = idx.write();
-            assert!(table.insert_taken(10, 20));
-            assert!(table.insert_taken(40, 50));
-            idx.fast.publish(&table);
-        }
-        let first = query(35).unwrap();
-        assert_eq!((first.start, first.end, first.through), (10, 20, 35));
-        // A fresh lookup at 11 would only prove the interval through 20.
-        for end in [11, 20, 21, 35] {
-            assert_eq!(query(end), Some(first));
-        }
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let mut table = idx.write();
-                assert!(table.insert_taken(25, 30));
-                idx.fast.publish(&table);
-            });
-        });
-        assert_eq!(query(35).unwrap().start, 25);
-        assert_eq!(query(25).unwrap().start, 10);
-        assert_eq!(query(41).unwrap().start, 40);
-        assert_eq!(query(40).unwrap().start, 25);
-        assert_eq!(query(10), None);
-        {
-            let mut table = idx.write();
-            assert_eq!(table.remove_taken(25), Some(30));
-            idx.fast.publish(&table);
-        }
-        assert_eq!(query(30).unwrap().start, 10);
-    }
+    fn taken_gap_matches_between_seqlock_and_map_and_skips_pool_ranges() {
+        let mut map = BTreeMap::new();
+        map.insert(0x1000, (0x1800, Owner::Pool));
+        map.insert(0x2000, (0x3000, Owner::Taken));
+        map.insert(0x3200, (0x3800, Owner::Pool));
+        map.insert(0x4000, (0x5000, Owner::Taken));
+        let snap = RangeSnapshot::<SNAPSHOT_CAP>::new();
+        publish_owned(&snap, &map);
 
-    #[test]
-    fn owned_index_pool_taken_and_bounds_exactness() {
-        let idx = OwnedIndex::new();
-        let mut reference: BTreeMap<usize, (usize, Owner)> = BTreeMap::new();
-
-        let check_all = |idx: &OwnedIndex, reference: &BTreeMap<usize, (usize, Owner)>| {
-            let probes = [
-                (0x0000usize, 0x100usize),
-                (0x0FFF, 1),
-                (0x1000, 0),
-                (0x1000, 0x1000),
-                (0x1800, 0x1000),
-                (0x2000, 0),
-                (0x2000, 0x1000),
-                (0x2800, 0x1000),
-                (0x3000, 0x1000),
-                (0x4000, 0x1000),
-                (0x4FFF, 1),
-                (0x5000, 0x1000),
-                (0x5800, 0x0800),
-                (0x5800, 0x0801),
-                (0x6000, 0x1000),
-                (0x7000, 0x1000),
-                (0x8000, 0x1000),
-                (usize::MAX - 0x10, 0x10),
-                (usize::MAX - 1, 1),
-                (usize::MAX, 0),
-                (usize::MAX, 1),
-            ];
-            for &(at, len) in &probes {
-                let end = at.saturating_add(len.max(1));
-                let ref_owned = reference.range(..=at).next_back().is_some_and(|(_, v)| end <= v.0);
-                let ref_touches_owned = meeting(reference, at, end).next().is_some();
-                let ref_touches_taken = meeting(reference, at, end).any(|r| r.2 == Owner::Taken);
-                let ref_in_taken = reference
-                    .range(..=at)
-                    .next_back()
-                    .is_some_and(|(_, v)| end <= v.0 && v.1 == Owner::Taken);
-                let ref_taken_meeting: Vec<usize> = meeting(reference, at, end)
-                    .filter(|r| r.2 == Owner::Taken)
-                    .map(|r| r.0)
-                    .collect();
-                let ref_pool_of = reference
-                    .range(..=at)
-                    .next_back()
-                    .filter(|(_, v)| v.1 == Owner::Pool && at < v.0)
-                    .map(|(&s, v)| (s, v.0));
-
-                assert_eq!(idx.owned(at, len), ref_owned, "owned({at:#x}, {len:#x})");
-                assert_eq!(idx.touches_owned(at, len), ref_touches_owned, "touches_owned({at:#x}, {len:#x})");
-                assert_eq!(idx.touches_taken(at, len), ref_touches_taken, "touches_taken({at:#x}, {len:#x})");
-                assert_eq!(idx.in_taken(at, len), ref_in_taken, "in_taken({at:#x}, {len:#x})");
-                assert_eq!(idx.taken_meeting(at, len), ref_taken_meeting, "taken_meeting({at:#x}, {len:#x})");
-                assert_eq!(idx.pool_range_of(at), ref_pool_of, "pool_range_of({at:#x})");
-            }
-            let ref_pools: Vec<(usize, usize)> = reference
-                .iter()
-                .filter(|(_, v)| v.1 == Owner::Pool)
-                .map(|(&s, v)| (s, v.0))
-                .collect();
-            assert_eq!(idx.pool_ranges(), ref_pools);
+        let check = |addr: usize, len: usize, expected: Option<(usize, usize)>| {
+            let end = addr.saturating_add(len.max(1));
+            assert_eq!(taken_gap_in_map(&map, addr, end), expected, "map ({addr:#x}, {len:#x})");
+            let fast = snap.read(|slots| taken_gap_in_slots(slots, addr, end)).expect("snapshot");
+            assert_eq!(fast, expected, "fast ({addr:#x}, {len:#x})");
         };
 
-        // 1. Empty table.
-        check_all(&idx, &reference);
-
-        // 2. Single alias pool [0x5000, 0x8000).
-        {
-            let mut t = idx.write();
-            t.map.insert(0x5000, (0x8000, Owner::Pool));
-            t.recompute_bounds();
-            idx.fast.publish(&t);
-            reference.insert(0x5000, (0x8000, Owner::Pool));
-        }
-        check_all(&idx, &reference);
-
-        // 3. Single taken buffer adjacent to nothing [0x2000, 0x3000) — gap [0x3000, 0x5000) stays lock-free.
-        {
-            let mut t = idx.write();
-            assert!(t.insert_taken(0x2000, 0x3000));
-            assert!(!t.insert_taken(0x2800, 0x3800)); // overlapping rejected
-            idx.fast.publish(&t);
-            reference.insert(0x2000, (0x3000, Owner::Taken));
-        }
-        check_all(&idx, &reference);
-
-        // 4. Multiple taken buffers, including one adjacent to the pool and one at usize::MAX.
-        for &(s, e) in &[(0x1000, 0x2000), (0x4000, 0x5000), (usize::MAX - 0x10, usize::MAX)] {
-            {
-                let mut t = idx.write();
-                assert!(t.insert_taken(s, e));
-                idx.fast.publish(&t);
-            }
-            reference.insert(s, (e, Owner::Taken));
-            check_all(&idx, &reference);
-        }
-
-        // 5. Cut the pool in the middle -> pool_count == 2.
-        {
-            let mut t = idx.write();
-            t.map.remove(&0x5000);
-            t.map.insert(0x5000, (0x6000, Owner::Pool));
-            t.map.insert(0x7000, (0x8000, Owner::Pool));
-            t.recompute_bounds();
-            idx.fast.publish(&t);
-            reference.remove(&0x5000);
-            reference.insert(0x5000, (0x6000, Owner::Pool));
-            reference.insert(0x7000, (0x8000, Owner::Pool));
-        }
-        check_all(&idx, &reference);
-
-        // 6. Remove taken buffers in min -> max -> middle -> last order to exercise bound recomputation.
-        for start in [0x1000, usize::MAX - 0x10, 0x2000, 0x4000] {
-            {
-                let mut t = idx.write();
-                assert!(t.remove_taken(start).is_some());
-                idx.fast.publish(&t);
-            }
-            reference.remove(&start);
-            check_all(&idx, &reference);
-        }
-        // Removing a Pool key as Taken must fail.
-        {
-            let mut t = idx.write();
-            assert!(t.remove_taken(0x5000).is_none());
-            assert_eq!(t.taken_count, 0);
-            assert_eq!(t.taken_min, usize::MAX);
-            assert_eq!(t.taken_max, 0);
-        }
-        check_all(&idx, &reference);
-    }
-
-    #[test]
-    fn owned_index_overlapping_ranges_use_the_locked_lookup() {
-        let idx = OwnedIndex::new();
-        {
-            let mut table = idx.write();
-            assert!(table.insert_taken(0x2000, 0x3000));
-            table.map.insert(0x1000, (0x4000, Owner::Pool));
-            table.recompute_bounds();
-            idx.fast.publish(&table);
-        }
-
-        assert!(idx.fast.snapshot().is_none());
-        assert!(!idx.owned(0x2800, 0x1000));
-        assert_eq!(idx.pool_range_of(0x2800), None);
-        {
-            let mut table = idx.write();
-            assert_eq!(table.remove_taken(0x2000), Some(0x3000));
-            idx.fast.publish(&table);
-        }
-        assert!(idx.fast.snapshot().is_some());
-        assert!(idx.owned(0x2800, 0x1000));
-        assert_eq!(idx.pool_range_of(0x2800), Some((0x1000, 0x4000)));
-    }
-
-    #[test]
-    fn a_cut_changes_the_pool_snapshot_without_a_new_placement() {
-        let idx = OwnedIndex::new();
-        let placements = AtomicU64::new(1);
-        let set = |ranges: &[(usize, usize)]| {
-            let mut table = idx.write();
-            table.map.clear();
-            table.map.extend(ranges.iter().map(|&(a, b)| (a, (b, Owner::Pool))));
-            table.recompute_bounds();
-            idx.fast.publish(&table);
-        };
-        set(&[(10, 50)]);
-        assert_eq!(idx.pool_at(15, &placements), Some((1, (10, 50))));
-        set(&[(10, 20), (30, 50)]);
-        assert_eq!(idx.pool_at(15, &placements), Some((1, (10, 20))));
-        assert_eq!(idx.pool_at(20, &placements), None);
-        assert_eq!(idx.pool_snapshot(&placements), (1, vec![(10, 20), (30, 50)]));
-        placements.store(2, Relaxed);
-        assert_eq!(idx.pool_at(30, &placements), Some((2, (30, 50))));
-    }
-
-    #[test]
-    fn owned_index_concurrent_seqlock_stress() {
-        use std::sync::Barrier;
-        use std::sync::atomic::AtomicBool;
-
-        const READERS: usize = 4;
-        const ITERS: usize = 2_000;
-        const POOL_BASE: usize = 0x5000_0000;
-        const POOL_END: usize = 0x6000_0000;
-        const GAP_ADDR: usize = 0x3000_0000;
-
-        let idx = OwnedIndex::new();
-        {
-            let mut t = idx.write();
-            t.map.insert(POOL_BASE, (POOL_END, Owner::Pool));
-            t.recompute_bounds();
-            idx.fast.publish(&t);
-        }
-
-        let done = AtomicBool::new(false);
-        let start = Barrier::new(READERS + 1);
-        let (idx_ref, done_ref, start_ref) = (&idx, &done, &start);
-
-        std::thread::scope(|s| {
-            for r in 0..READERS {
-                s.spawn(move || {
-                    start_ref.wait();
-                    let mut n = 0usize;
-                    while !done_ref.load(Acquire) || n < 64 {
-                        // Permanent pool must never disappear or look taken.
-                        assert!(idx_ref.owned(POOL_BASE + 0x1000, 0x1000));
-                        assert!(idx_ref.touches_owned(POOL_END - 0x10, 0x100));
-                        assert_eq!(idx_ref.pool_range_of(POOL_BASE + 0x2000), Some((POOL_BASE, POOL_END)));
-                        assert!(!idx_ref.touches_taken(POOL_BASE, 0x1000));
-                        assert!(!idx_ref.in_taken(POOL_BASE, 0x1000));
-
-                        // Permanent unowned gap between taken buffers and pool must stay clear.
-                        assert!(!idx_ref.owned(GAP_ADDR, 0x1000));
-                        assert!(!idx_ref.touches_owned(GAP_ADDR, 0x1000));
-                        assert!(!idx_ref.touches_taken(GAP_ADDR, 0x1000));
-                        assert!(idx_ref.pool_range_of(GAP_ADDR).is_none());
-
-                        // Probing dynamic taken region must never panic or return inconsistent states.
-                        let addr = 0x1000_0000 + ((n + r) & 31) * 0x1_0000;
-                        let in_t = idx_ref.in_taken(addr, 0x1000);
-                        if in_t {
-                            assert!(idx_ref.pool_range_of(addr).is_none());
-                        }
-                        n += 1;
-                    }
-                });
-            }
-
-            s.spawn(move || {
-                start_ref.wait();
-                for step in 0..ITERS {
-                    let slot = step & 31;
-                    let base = 0x1000_0000 + slot * 0x1_0000;
-                    {
-                        let mut t = idx_ref.write();
-                        if t.map.contains_key(&base) {
-                            assert!(t.remove_taken(base).is_some());
-                        } else {
-                            assert!(t.insert_taken(base, base + 0x4000));
-                        }
-                        idx_ref.fast.publish(&t);
-                    }
-                }
-                done_ref.store(true, Release);
-            });
-        });
-    }
-
-    #[test]
-    fn exec_read_and_graphics_heap_snapshots_match_slow_path() {
-        let make_region = |base: usize, len: usize, flags: u64, protect: u32| Region {
-            base,
-            len,
-            kind: 0,
-            flags,
-            protect,
-            counts: [const { AtomicU64::new(0) }; COUNTS],
-        };
-
-        // Case 1: unshadowed execute-read reservation nested inside a larger outer graphics-heap placeholder.
-        let regions = vec![
-            make_region(0x1000_0000, 0x1000_0000, GRAPHICS_HEAP, 0x2004),
-            make_region(0x1200_0000, 0x0100_0000, GRAPHICS_HEAP, GPU_EXECUTE_READ | 0x404),
-            make_region(0x2000_0000, 0x0400_0000, GRAPHICS_HEAP, 0x2004), // adjacent to first!
-            make_region(0x3000_0000, 0x0200_0000, GRAPHICS_HEAP, 0x2004), // disjoint run
-            make_region(0x4000_0000, 0x0200_0000, 0x183, 0x22004),        // non-graphics heap
-        ];
-        let exec_snap: RangeSnapshot<HEAP_INLINE> = RangeSnapshot::new();
-        let gfx_snap: RangeSnapshot<HEAP_INLINE> = RangeSnapshot::new();
-        publish_exec_read(&exec_snap, &regions);
-        publish_graphics_heap(&gfx_snap, &regions);
-
-        assert_eq!(exec_snap.count.load(Acquire), 1);
-        assert_eq!(gfx_snap.copy_u64(), Some(vec![(0x1000_0000, 0x2400_0000), (0x3000_0000, 0x3200_0000)]));
-
-        for &(at, len) in &[
-            (0x0FFF_FFFFusize, 1usize),
-            (0x1000_0000, 0x100),
-            (0x11FF_FFFF, 2),
-            (0x1200_0000, 0),
-            (0x1200_0000, 0x0100_0000),
-            (0x1200_0000, 0x0100_0001),
-            (0x12FF_FFFF, 0),
-            (0x1300_0000, 0),
-            (0x1FFF_F000, 0x2000),
-            (0x23FF_F000, 0x2000),
-            (0x3000_0000, 0x0200_0000),
-            (0x4000_0000, 0x1000),
-            (usize::MAX, 1),
-        ] {
-            let end = at.saturating_add(len.max(1));
-            assert_eq!(
-                exec_snap.contains_range(at, end, true),
-                Some(in_execute_read_slow(&regions, at, end)),
-                "exec_read({at:#x}, {len:#x})"
-            );
-            // Compare graphics heap snapshot against slow merge algorithm.
-            let mut gh: Vec<(usize, usize)> = regions
-                .iter()
-                .filter(|r| r.flags == GRAPHICS_HEAP)
-                .map(|r| (r.base, r.len))
-                .collect();
-            gh.sort_unstable();
-            let mut reached = at;
-            for (b, n) in gh {
-                if b <= reached && b.saturating_add(n) > reached {
-                    reached = b.saturating_add(n);
-                }
-            }
-            let slow_gfx = reached >= end;
-            let fast_gfx = if at >= end {
-                true
-            } else {
-                gfx_snap.contains_range(at, end, false).unwrap()
-            };
-            assert_eq!(fast_gfx, slow_gfx, "graphics_heap({at:#x}..{end:#x})");
-        }
-
-        // Case 2: smaller nested non-execute-read reservation shadows execute-read -> must mark overflow.
-        let mut shadowed = regions;
-        shadowed.push(make_region(0x1210_0000, 0x0010_0000, GRAPHICS_HEAP, 0x2004));
-        publish_exec_read(&exec_snap, &shadowed);
-        assert_eq!(exec_snap.count.load(Acquire), usize::MAX);
-        assert_eq!(exec_snap.contains_range(0x1200_0000, 0x1200_0100, true), None);
-
-        // Case 3: equal-length overlapping reservation shadows execute-read -> must mark overflow.
-        let mut equal_overlap = vec![
-            make_region(0x5000_0000, 0x1000, GRAPHICS_HEAP, GPU_EXECUTE_READ),
-            make_region(0x5000_0800, 0x1000, GRAPHICS_HEAP, 0x2004),
-        ];
-        publish_exec_read(&exec_snap, &equal_overlap);
-        assert_eq!(exec_snap.count.load(Acquire), usize::MAX);
-        equal_overlap.pop();
-        publish_exec_read(&exec_snap, &equal_overlap);
-        assert_eq!(exec_snap.count.load(Acquire), 1);
-        assert_eq!(exec_snap.contains_range(0x5000_0000, 0x5000_1000, true), Some(true));
-
-        // Case 4: > INLINE disjoint graphics-heap runs -> must mark overflow cleanly.
-        let many_gfx: Vec<Region> = (0..=HEAP_INLINE)
-            .map(|i| make_region((i + 1) * 0x1000_0000, 0x1000, GRAPHICS_HEAP, 0x2004))
-            .collect();
-        publish_graphics_heap(&gfx_snap, &many_gfx);
-        assert_eq!(gfx_snap.count.load(Acquire), usize::MAX);
-        assert_eq!(gfx_snap.contains_range(0x1000_0000, 0x1000_0100, false), None);
-        assert_eq!(gfx_snap.copy_u64(), None);
-    }
-
-    #[test]
-    fn range_snapshot_concurrent_publish_never_tears() {
-        use std::sync::Barrier;
-        use std::sync::atomic::AtomicBool;
-
-        const READERS: usize = 4;
-        let snap: RangeSnapshot<4> = RangeSnapshot::new();
-        let set_a = [(0x1000usize, 0x2000usize), (0x3000, 0x4000)];
-        let set_b = [(0x5000usize, 0x6000usize), (0x7000, 0x8000), (0x9000, 0xA000)];
-        snap.publish(Some(&set_a));
-
-        let done = AtomicBool::new(false);
-        let start = Barrier::new(READERS + 1);
-        let (snap_ref, done_ref, start_ref) = (&snap, &done, &start);
-
-        std::thread::scope(|s| {
-            for _ in 0..READERS {
-                s.spawn(move || {
-                    start_ref.wait();
-                    while !done_ref.load(Acquire) {
-                        if let Some(runs) = snap_ref.copy_u64() {
-                            let is_a = runs == [(0x1000, 0x2000), (0x3000, 0x4000)];
-                            let is_b = runs == [(0x5000, 0x6000), (0x7000, 0x8000), (0x9000, 0xA000)];
-                            assert!(is_a || is_b, "torn RangeSnapshot observed: {runs:?}");
-                        }
-                        if let Some(hit_gap) = snap_ref.contains_range(0x2400, 0x2500, true) {
-                            assert!(!hit_gap);
-                        }
-                    }
-                });
-            }
-            s.spawn(move || {
-                start_ref.wait();
-                for i in 0..5_000usize {
-                    match i % 3 {
-                        0 => snap_ref.publish(Some(&set_a)),
-                        1 => snap_ref.publish(Some(&set_b)),
-                        _ => snap_ref.publish(None),
-                    }
-                }
-                snap_ref.publish(Some(&set_a));
-                done_ref.store(true, Release);
-            });
-        });
-        assert_eq!(snap.copy_u64(), Some(vec![(0x1000, 0x2000), (0x3000, 0x4000)]));
-    }
-
-    /// `taken_ranges` bounds and `taken_gap` clipping for issue #266:
-    /// mirrors of title memory must avoid taken buffers, and an ask inside
-    /// one gets no window.
-    #[test]
-    fn taken_ranges_and_gap_bound_mirrors_around_taken_buffers() {
-        let idx = OwnedIndex::new();
-        // Empty table: nothing met, the whole space is the gap.
-        assert!(idx.taken_ranges(0x1000, 0x1000).is_empty());
-        assert_eq!(idx.taken_gap(0x1000, 0x1000), Some((0, usize::MAX)));
-
-        // A pool reservation is not a taken buffer, and is ignored by both.
-        {
-            let mut t = idx.write();
-            t.map.insert(0x5000, (0x8000, Owner::Pool));
-            assert!(t.insert_taken(0x2000, 0x3000));
-            assert!(t.insert_taken(0x4000, 0x5000));
-            assert!(t.insert_taken(usize::MAX - 0x10, usize::MAX));
-            t.recompute_bounds();
-            idx.fast.publish(&t);
-        }
-
-        // Ranges met: exact bounds, in order, pools excluded. Ranges only
-        // adjacent to a taken buffer meet nothing.
-        assert_eq!(idx.taken_ranges(0x1000, 0x2000), vec![(0x2000, 0x3000)]);
-        assert_eq!(
-            idx.taken_ranges(0x1000, 0x8000),
-            vec![(0x2000, 0x3000), (0x4000, 0x5000)]
-        );
-        assert_eq!(
-            idx.taken_ranges(usize::MAX - 0x20, 0x20),
-            vec![(usize::MAX - 0x10, usize::MAX)]
-        );
-        assert!(idx.taken_ranges(0x5000, 0x1000).is_empty());
-        assert!(idx.taken_ranges(0x3000, 0x1000).is_empty());
-
-        // Gaps: bounded by the taken buffers around them.
-        assert_eq!(idx.taken_gap(0x1000, 0x1000), Some((0, 0x2000)));
-        assert_eq!(idx.taken_gap(0x3000, 0x1000), Some((0x3000, 0x4000)));
-        assert_eq!(idx.taken_gap(0x6000, 0x1000), Some((0x5000, usize::MAX - 0x10)));
-
-        // Touching or inside a taken buffer: no gap.
-        assert_eq!(idx.taken_gap(0x2000, 1), None);
-        assert_eq!(idx.taken_gap(0x2FFF, 1), None);
-        assert_eq!(idx.taken_gap(0x1FFF, 2), None);
-        assert_eq!(idx.taken_gap(0x2FFF, 0x1001), None);
-        assert_eq!(idx.taken_gap(usize::MAX - 0x10, 1), None);
-
-        // A single taken buffer exercises the snapshot fast paths.
-        let one = OwnedIndex::new();
-        {
-            let mut t = one.write();
-            assert!(t.insert_taken(0x9000, 0xA000));
-            t.recompute_bounds();
-            one.fast.publish(&t);
-        }
-        assert_eq!(one.taken_ranges(0x9500, 0x100), vec![(0x9000, 0xA000)]);
-        assert!(one.taken_ranges(0xB000, 0x100).is_empty());
-        assert_eq!(one.taken_gap(0x1000, 0x100), Some((0, 0x9000)));
-        assert_eq!(one.taken_gap(0xB000, 0x100), Some((0xA000, usize::MAX)));
-        assert_eq!(one.taken_gap(0x9500, 0x100), None);
+        // Pool ranges do not bound taken gaps.
+        check(0x1000, 0x800, Some((0, 0x2000)));
+        check(0x3000, 0x1000, Some((0x3000, 0x4000)));
+        check(0x5000, 0x1000, Some((0x5000, usize::MAX)));
+        // Exact boundary and overlap checks.
+        check(0x2000, 0, None);
+        check(0x2000, 1, None);
+        check(0x2FFF, 1, None);
+        check(0x1FFF, 2, None);
+        check(0x2FFF, 0x1001, None);
+        check(0x3FFF, 1, Some((0x3000, 0x4000)));
+        check(0x3FFF, 2, None);
     }
 
     #[test]
     #[ignore = "benchmark"]
-    fn benchmark_owned_and_exec_read_vs_rwlock() {
+    fn benchmark_range_set_vs_rwlock() {
         use std::time::Instant;
 
-        let idx = OwnedIndex::new();
-        let old_owned: RwLock<BTreeMap<usize, (usize, Owner)>> = RwLock::new(BTreeMap::new());
-        {
-            let mut t = idx.write();
-            let mut old = old_owned.write().unwrap();
-            t.map.insert(0x5_0000_0000, (0x5_4000_0000, Owner::Pool));
-            old.insert(0x5_0000_0000, (0x5_4000_0000, Owner::Pool));
-            for i in 0..256usize {
-                let b = 0x2_0000_0000 + i * 0x20_0000;
-                assert!(t.insert_taken(b, b + 0x10_0000));
-                old.insert(b, (b + 0x10_0000, Owner::Taken));
-            }
-            t.recompute_bounds();
-            idx.fast.publish(&t);
+        let ranges = [
+            (0x1_0000_0000usize, 0x4000_0000usize),
+            (0x2_0000_0000usize, 0x4000_0000usize),
+            (0x3_0000_0000usize, 0x4000_0000usize),
+            (0x4_0000_0000usize, 0x4000_0000usize),
+        ];
+        let old: RwLock<Vec<(usize, usize)>> = RwLock::new(ranges.to_vec());
+        let new: RangeSet<HEAP_INLINE> = RangeSet::new();
+        for &(b, n) in &ranges {
+            new.add(b, n);
         }
 
-        // Typical mix: graphics heap / coherent heap misses + alias pool hits.
-        let fast_probes = [
-            (0x1_2340_0000usize, 0x1000usize),
-            (0x3_4560_0000usize, 0x1000usize),
-            (0x5_1234_0000usize, 0x4000usize),
-            (0x4_0000_1000usize, 0x2000usize),
-        ];
-        // Worst-case fallback mix: inside the multi-taken [taken_min, taken_max)
-        // bounding box (hits, gaps, and offset reads all fall back to `OWNED.read()`).
-        let in_span_probes = [
-            (0x2_0000_0000usize, 0x1000usize),
-            (0x2_0010_4000usize, 0x1000usize),
-            (0x2_0020_8000usize, 0x2000usize),
-            (0x2_1000_0000usize, 0x4000usize),
+        let probes = [
+            (0x1_1234_0000usize, 0x1000usize),
+            (0x4_2000_0000usize, 0x4000usize),
+            (0x9_0000_0000usize, 0x1000usize),
+            (0x3_3FFF_F000usize, 0x1000usize),
         ];
         let threads = 8usize;
         let iters = 1_000_000usize;
 
-        for (label, probes) in [
-            ("early-out (1 pool + outside taken span)", fast_probes),
-            ("in-span fallback (inside 256-taken span)", in_span_probes),
-        ] {
-            let t0 = Instant::now();
-            std::thread::scope(|s| {
-                for _ in 0..threads {
-                    s.spawn(|| {
-                        let mut hits = 0usize;
-                        for i in 0..iters {
-                            let (at, len) = probes[i & 3];
-                            let end = at.saturating_add(len.max(1));
-                            let ok = old_owned
-                                .read()
-                                .unwrap()
-                                .range(..=at)
-                                .next_back()
-                                .is_some_and(|(_, v)| end <= v.0);
-                            hits += usize::from(ok);
-                        }
-                        std::hint::black_box(hits);
-                    });
-                }
-            });
-            let old_dt = t0.elapsed();
+        let t0 = Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    let mut hits = 0usize;
+                    for i in 0..iters {
+                        let (at, len) = probes[i & 3];
+                        let end = at.saturating_add(len.max(1));
+                        let ok = old
+                            .read()
+                            .unwrap()
+                            .iter()
+                            .any(|&(b, n)| b <= at && end <= b + n);
+                        hits += usize::from(ok);
+                    }
+                    std::hint::black_box(hits);
+                });
+            }
+        });
+        let old_dt = t0.elapsed();
 
-            let t1 = Instant::now();
-            std::thread::scope(|s| {
-                for _ in 0..threads {
-                    s.spawn(|| {
-                        let mut hits = 0usize;
-                        for i in 0..iters {
-                            let (at, len) = probes[i & 3];
-                            hits += usize::from(idx.owned(at, len));
-                        }
-                        std::hint::black_box(hits);
-                    });
-                }
-            });
-            let new_dt = t1.elapsed();
+        let t1 = Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    let mut hits = 0usize;
+                    for i in 0..iters {
+                        let (at, len) = probes[i & 3];
+                        hits += usize::from(new.contains(at, len));
+                    }
+                    std::hint::black_box(hits);
+                });
+            }
+        });
+        let new_dt = t1.elapsed();
 
-            eprintln!(
-                "8T x {iters} owned() [{label}]: old(RwLock+BTreeMap)={:.2} ms -> new(OwnedIndex seqlock)={:.2} ms, speedup={:.2}x",
-                old_dt.as_secs_f64() * 1e3,
-                new_dt.as_secs_f64() * 1e3,
-                old_dt.as_secs_f64() / new_dt.as_secs_f64(),
-            );
+        eprintln!(
+            "8T x {iters} queries (4 committed heaps): old(RwLock)={:.2} ms -> new(RangeSet)={:.2} ms, speedup={:.2}x",
+            old_dt.as_secs_f64() * 1e3,
+            new_dt.as_secs_f64() * 1e3,
+            old_dt.as_secs_f64() / new_dt.as_secs_f64(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod census_tests {
+    use super::*;
+
+    #[test]
+    fn reservation_class_puts_32bit_then_gpu_flag_then_gpu_protection_before_cpu_only() {
+        assert_eq!(ReservationClass::of(1, 0x4), ReservationClass::CpuOnly);
+        assert_eq!(ReservationClass::of(0, 0x4), ReservationClass::CpuOnly);
+        assert_eq!(ReservationClass::of(1, 0x404), ReservationClass::CpuOnly);
+        for gpu_bit in [0x800, 0x1000, 0x2000, 0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x4_0000] {
+            assert_eq!(ReservationClass::of(1, 0x4 | gpu_bit), ReservationClass::GpuProtect, "{gpu_bit:#x}");
         }
+        assert_eq!(ReservationClass::of(1, 0x8_0004), ReservationClass::CpuOnly);
+        assert_eq!(ReservationClass::of(2, 0x4), ReservationClass::GraphicsFlag);
+        assert_eq!(ReservationClass::of(3, 0x2404), ReservationClass::GraphicsFlag);
+        assert_eq!(ReservationClass::of(0x283, 0x2000_0004), ReservationClass::GraphicsFlag);
+        assert_eq!(ReservationClass::of(3 | 4, 0x4), ReservationClass::Alloc32Bit);
+        assert_eq!(ReservationClass::of(1 | 4, 0x1004), ReservationClass::Alloc32Bit);
+    }
+
+    fn reservation(base: usize, len: usize, class: ReservationClass, dropped_watch: bool) -> CensusReservation {
+        CensusReservation {
+            base,
+            len,
+            committed: len,
+            class,
+            dropped_watch,
+            large_pages: false,
+            aligned_2m: false,
+            alloc_kind: 0x3000,
+            flags: 3,
+            protect: 0x4,
+            write_watch: !dropped_watch,
+            lp_eligible: true,
+        }
+    }
+
+    fn row_at(base: usize) -> ReservationRow {
+        census_rows().into_iter().find(|r| r.base == base).expect("row recorded")
+    }
+
+    #[test]
+    fn reservation_rows_keep_identity_upfront_commit_and_count_asks_by_overlap() {
+        const CHILD: &str = "LARP_TEST_RESERVATION_ASKS_CHILD";
+        let Ok(mode) = std::env::var(CHILD) else {
+            let name = concat!(module_path!(), "::reservation_rows_keep_identity_upfront_commit_and_count_asks_by_overlap")
+                .split_once("::").unwrap().1;
+            for mode in ["0", "1"] {
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name, "--nocapture"])
+                    .env(CHILD, mode).env("LARP_XMEM_LP_CENSUS_DETAIL", mode).env_remove("LARP_XMEM_LP_ARENAS")
+                    .output().unwrap();
+                assert!(
+                    result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                    "detail={mode}: {}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr),
+                );
+            }
+            return;
+        };
+        let detail = mode == "1";
+        let base = 0x7e40_0000_0000usize;
+        let mib = 1 << 20;
+        census_reserved(CensusReservation {
+            committed: 0,
+            alloc_kind: 0x2000,
+            flags: 0x283,
+            protect: 0x2000_0004,
+            lp_eligible: false,
+            ..reservation(base, 64 * mib, ReservationClass::GraphicsFlag, false)
+        });
+        census_reserved(reservation(base + 64 * mib, 8 * mib, ReservationClass::CpuOnly, false));
+        assert_eq!(CENSUS_DETAIL.get(), Some(&detail), "reservations prewarm detail");
+        let (first, second) = (row_at(base), row_at(base + 64 * mib));
+        assert!(second.ordinal > first.ordinal);
+        assert_eq!((first.len, first.upfront, first.committed), (64 * mib, 0, 0));
+        assert_eq!((first.alloc_kind, first.flags, first.protect), (0x2000, 0x283, 0x2000_0004));
+        assert_eq!(first.class, ReservationClass::GraphicsFlag);
+        assert!(first.write_watch && !first.lp_eligible && !first.asked);
+
+        census_committed(base + 4 * mib, 2 * mib);
+        let committed = row_at(base);
+        assert_eq!((committed.upfront, committed.committed), (0, 2 * mib as u64));
+
+        census_asked(base + 62 * mib, base + 66 * mib);
+        census_asked(base + 63 * mib, base + 64 * mib);
+        let (first, second) = (row_at(base), row_at(base + 64 * mib));
+        let tracked = u64::from(detail);
+        assert_eq!((first.asked, second.asked), (detail, detail));
+        assert_eq!((first.asked_calls, first.asked_bytes), (2 * tracked, 3 * mib as u64 * tracked));
+        assert_eq!((second.asked_calls, second.asked_bytes), (tracked, 2 * mib as u64 * tracked));
+        assert_eq!(second.committed, 8 * mib as u64);
+        assert!(!row_at(base + 64 * mib).dropped_watch);
+    }
+
+    #[test]
+    fn reservation_epoch_advances_after_region_publication() {
+        const CHILD: &str = "LARP_TEST_RESERVATION_EPOCH_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = concat!(module_path!(), "::reservation_epoch_advances_after_region_publication")
+                .split_once("::").unwrap().1;
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"]).env(CHILD, "1").output().unwrap();
+            assert!(
+                result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+        let base = 0x7e41_0000_0000;
+        let old = layout_epoch();
+        reserved(base, 4096, 0x2000, 0, 4, false);
+        assert_eq!(EPOCH_BEFORE_RESERVATION_PUBLISH.get(), Some(old));
+        assert_eq!(layout_epoch(), old + 1);
+        assert_eq!(reservation_holding(base, 4096), Some((base, base + 4096)));
+    }
+
+    #[test]
+    fn lp_signatures_round_trip_and_skip_malformed_entries() {
+        let sig = LpSignature { len: 0x4000_0000, flags: 0x283, protect: 0x2000_0004 };
+        assert_eq!(sig.to_string(), "0x40000000:0x283:0x20000004");
+        assert_eq!(LpSignature::parse_list(&sig.to_string()), vec![sig]);
+        assert_eq!(
+            LpSignature::parse_list(" 0x200000:3:4 , bogus, 0x0:3:4, 1:2, 1:2:3:4, 0X400000:0x1:0x4"),
+            vec![
+                LpSignature { len: 0x20_0000, flags: 3, protect: 4 },
+                LpSignature { len: 0x40_0000, flags: 1, protect: 4 },
+            ]
+        );
+        assert!(LpSignature::parse_list("").is_empty());
+        let row = ReservationRow {
+            ordinal: 0,
+            base: 0,
+            len: 0x20_0000,
+            committed: 0,
+            upfront: 0,
+            class: ReservationClass::CpuOnly,
+            alloc_kind: 0,
+            flags: 1,
+            protect: 4,
+            write_watch: true,
+            dropped_watch: false,
+            large_pages: false,
+            lp_eligible: true,
+            asked: false,
+            asked_calls: 0,
+            asked_bytes: 0,
+            misses: 0,
+        };
+        assert_eq!(row.signature().to_string(), "0x200000:0x1:0x4");
+    }
+
+    #[test]
+    fn census_detail_is_opt_in_and_follows_lp_arenas() {
+        assert!(!census_detail_on(None, None));
+        for off in ["", "0", "off", "false", "no", "2"] {
+            assert!(!census_detail_on(Some(off), None), "{off:?}");
+        }
+        for on in ["1", "on", "true", " TRUE ", "On", "yes"] {
+            assert!(census_detail_on(Some(on), None), "{on:?}");
+        }
+        assert!(!census_detail_on(None, Some("")));
+        assert!(!census_detail_on(None, Some("  ")));
+        assert!(census_detail_on(None, Some("0x400000:0x2:0x20000004")));
+        assert!(census_detail_on(None, Some("bogus")));
+        assert!(census_detail_on(Some("0"), Some("0x400000:0x2:0x20000004")));
+    }
+
+    #[test]
+    fn class_labels_name_each_census_class() {
+        assert_eq!(
+            [ReservationClass::CpuOnly, ReservationClass::GpuProtect, ReservationClass::GraphicsFlag, ReservationClass::Alloc32Bit]
+                .map(ReservationClass::label),
+            ["cpu_only", "gpu_protect", "graphics_flag", "alloc_32bit"]
+        );
+    }
+
+    #[test]
+    fn census_counts_misses_only_on_dropped_watch_entries_and_forgets_overlapped_ones() {
+        let base = 0x7e00_0000_0000usize;
+        let mib = 1 << 20;
+        census_reserved(reservation(base, 4 * mib, ReservationClass::CpuOnly, true));
+        census_reserved(reservation(base + 8 * mib, 4 * mib, ReservationClass::GraphicsFlag, false));
+        census_unanswered(base + mib, base + 2 * mib);
+        census_unanswered(base + 8 * mib, base + 9 * mib);
+        assert_eq!(census_misses_at(base), Some(1));
+        assert_eq!(census_misses_at(base + 8 * mib), Some(0));
+        census_reserved(reservation(base + 2 * mib, 8 * mib, ReservationClass::CpuOnly, false));
+        assert_eq!(census_misses_at(base), None);
+        assert_eq!(census_misses_at(base + 8 * mib), None);
+        assert_eq!(census_misses_at(base + 2 * mib), Some(0));
+    }
+
+    #[test]
+    fn committed_heap_rejects_page_guard_and_noaccess_and_marks_guarded() {
+        const MEM_COMMIT: u32 = 0x1000;
+        const MEM_RESERVE: u32 = 0x2000;
+        const PAGE_NOACCESS: u32 = 0x1;
+        const PAGE_READWRITE: u32 = 0x4;
+        let base = 0x7f10_0000_0000usize;
+        let len = 0x10000usize;
+        reserved(base, len, MEM_RESERVE | MEM_COMMIT, 0x183, GPU_COHERENT | PAGE_READWRITE | PAGE_GUARD, false);
+        assert!(!in_committed_heap(base, len), "PAGE_GUARD reservation must not enter COMMITTED");
+        assert!(meets_guarded(base, 64), "PAGE_GUARD reservation must be tracked in GUARDED");
+        assert!(meets_guarded(base + len - 1, 1));
+        assert!(!meets_guarded(base + len, 64));
+
+        let noaccess = base + 0x20000;
+        reserved(noaccess, len, MEM_RESERVE | MEM_COMMIT, 0x183, GPU_COHERENT | PAGE_NOACCESS, false);
+        assert!(!in_committed_heap(noaccess, len), "PAGE_NOACCESS reservation must not enter COMMITTED");
+        assert!(!meets_guarded(noaccess, len));
+
+        let ok = base + 0x40000;
+        reserved(ok, len, MEM_RESERVE | MEM_COMMIT, 0x183, GPU_COHERENT | PAGE_READWRITE, false);
+        assert!(in_committed_heap(ok, len), "plain committed coherent RW reservation enters COMMITTED");
+        assert!(!meets_guarded(ok, len));
     }
 }
