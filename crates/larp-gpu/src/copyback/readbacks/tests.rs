@@ -137,11 +137,11 @@ fn run_writes(
     let init = host.new_list().unwrap();
     // SAFETY: the open list and both buffers are live and hold SIZE bytes.
     unsafe {
-        init.list
+        init.list()
             .CopyBufferRegion(&shadow.buffer, 0, &seed, 0, SIZE as u64)
     };
     init.close();
-    gpu_finished(host, queue, &[Some(init.list.cast().unwrap())]);
+    gpu_finished(host, queue, &[Some(init.raw_list().cast().unwrap())]);
 
     let mut payload = [0x42; SIZE];
     payload[..4].copy_from_slice(&HEADWORD);
@@ -156,7 +156,7 @@ fn run_writes(
                 // SAFETY: the list is open, both buffers live through the
                 // submission, and the ranges lie inside the buffers.
                 unsafe {
-                    list.list.CopyBufferRegion(
+                    list.list().CopyBufferRegion(
                         &shadow.buffer,
                         offset as u64,
                         &source,
@@ -172,10 +172,9 @@ fn run_writes(
         })
         .collect();
     let runs: Vec<_> = lists.iter().collect();
-    let mut tail = None;
-    copyback::behind(host, &runs, number, &mut Vec::new(), &mut tail);
-    let mut commands: Vec<_> = lists.iter().map(|l| Some(l.list.cast().unwrap())).collect();
-    tail.expect("readback commands").close(number, &mut commands);
+    let behind = copyback::behind(host, &runs, number, false, &mut Vec::new(), &mut Vec::new(), &mut false).list.expect("readback commands");
+    let mut commands: Vec<_> = lists.iter().map(|l| Some(l.raw_list().cast().unwrap())).collect();
+    commands.push(Some(behind));
     gpu_finished(host, queue, &commands);
     after_gpu();
     lists.last().unwrap().land_readbacks_for_test();
@@ -244,12 +243,14 @@ fn compare_full_object(
     locked(rb, true);
     let list = host.new_list().unwrap();
     list.close();
-    let mut tail = None;
-    copyback::behind(host, &[&list], number, &mut Vec::new(), &mut tail);
-    let mut commands = vec![Some(list.list.cast().unwrap())];
-    tail.expect("full-object diagnostic compare")
-        .close(number, &mut commands);
-    gpu_finished(host, queue, &commands);
+    let behind = copyback::behind(host, &[&list], number, false, &mut Vec::new(), &mut Vec::new(), &mut false)
+        .list
+        .expect("full-object diagnostic compare");
+    gpu_finished(
+        host,
+        queue,
+        &[Some(list.raw_list().cast().unwrap()), Some(behind)],
+    );
     list.land_readbacks_for_test();
     // SAFETY: as above, now after delivery, through the same guest pointer.
     assert_eq!(unsafe { std::slice::from_raw_parts(ptr, SIZE) }, before);
@@ -385,69 +386,369 @@ fn readback_write_ranges_on_hardware() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-/// Stores one word after `rounds` dependent steps, so that a copy recorded
-/// right behind the dispatch would run ahead of a store it does not wait for.
-const SLOW_STORE: &str = r#"
-RWByteAddressBuffer result : register(u0);
-cbuffer Rounds : register(b0) { uint rounds; };
-[RootSignature("UAV(u0), RootConstants(num32BitConstants=1, b0)")]
-[numthreads(1, 1, 1)]
-void main() {
-    uint value = 1;
-    [loop] for (uint i = 0; i < rounds; ++i) value = value * 1664525u + 1013904223u;
-    result.Store(0, value);
+fn test_readback(buf: &[u8]) -> Arc<Readback> {
+    let rb = Arc::new(Readback {
+        start: buf.as_ptr() as usize,
+        len: buf.len(),
+        #[cfg(feature = "diagnostics")]
+        coherent: true,
+        alive: Mutex::new(true),
+        #[cfg(feature = "diagnostics")]
+        copy: Mutex::new(Weak::new()),
+        buffers: Mutex::default(),
+        converted: std::sync::OnceLock::new(),
+        in_air: Mutex::default(),
+        landed_sent: AtomicU64::new(0),
+        sent: AtomicU64::new(0),
+        seq: AtomicU64::new(0),
+        hash: Mutex::new(Some(*blake3::hash(buf).as_bytes())),
+        #[cfg(feature = "diagnostics")]
+        landings: AtomicU64::new(0),
+        #[cfg(feature = "diagnostics")]
+        reads: [const { AtomicU64::new(0) }; FOUND],
+        #[cfg(feature = "diagnostics")]
+        cpu_writes: AtomicU64::new(0),
+        #[cfg(feature = "diagnostics")]
+        verify: Mutex::new(None),
+        #[cfg(feature = "diagnostics")]
+        verified: AtomicU64::new(0),
+        #[cfg(feature = "diagnostics")]
+        checked: AtomicU64::new(0),
+        #[cfg(feature = "diagnostics")]
+        said: AtomicBool::new(false),
+    });
+    rb
 }
-"#;
 
 #[test]
-#[ignore = "requires a hardware D3D12 adapter with enhanced barriers"]
-fn a_shader_write_right_before_the_copy_lands_on_hardware() {
-    const ROUNDS: u32 = 2_000_000;
-    let host = crate::host::host().expect("LARP D3D12 host");
-    let queue = adapter_and_queue(host);
-    let code = crate::host::compile(SLOW_STORE, windows::core::s!("main"), windows::core::s!("cs_5_1")).unwrap();
-    // SAFETY: the shader's container holds its root signature and outlives both calls.
-    let (root, pipeline): (ID3D12RootSignature, ID3D12PipelineState) = unsafe {
-        let root: ID3D12RootSignature = host.device.CreateRootSignature(0, &code).unwrap();
-        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
-            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
-            ..Default::default()
-        };
-        let pipeline = host.device.CreateComputePipelineState(&desc).unwrap();
-        drop(std::mem::ManuallyDrop::into_inner(desc.pRootSignature));
-        (root, pipeline)
-    };
-    let guest = Guest::new();
-    let shadow = guest.create();
-    // Each round ends elsewhere: a copy that ran too early finds the last one's word.
-    let mut late = Vec::new();
-    for turn in 0..64u32 {
-        let rounds = ROUNDS + turn;
-        let list = host.new_list().unwrap();
-        // SAFETY: an open list; the pipeline and the buffer outlive the wait below.
-        unsafe {
-            list.list.SetComputeRootSignature(&root);
-            list.list.SetPipelineState(&pipeline);
-            list.list.SetComputeRootUnorderedAccessView(0, shadow.buffer.GetGPUVirtualAddress());
-            list.list.SetComputeRoot32BitConstant(1, rounds, 0);
-            list.list.Dispatch(1, 1, 1);
+fn seqlock_detects_cpu_write_and_rejects_mid_check_landing() {
+    let mut buf = vec![0x11u8; 4096];
+    let rb = test_readback(&buf);
+
+    // Matching contents -> Equal.
+    let hash_initial = *blake3::hash(&buf).as_bytes();
+    assert_eq!(
+        rb.compare_seqlocked(|| Some(*blake3::hash(&buf).as_bytes())),
+        Compared::Equal(hash_initial, 0)
+    );
+
+    // While a landing is in progress (odd seq) -> NotJudged.
+    rb.begin_land();
+    assert_eq!(
+        rb.compare_seqlocked(|| Some(*blake3::hash(&buf).as_bytes())),
+        Compared::NotJudged
+    );
+    buf.fill(0x22);
+    let hash_22 = *blake3::hash(&buf).as_bytes();
+    rb.finish_land(Some(hash_22));
+    assert_eq!(
+        rb.compare_seqlocked(|| Some(*blake3::hash(&buf).as_bytes())),
+        Compared::Equal(hash_22, 2)
+    );
+
+    // A concurrent landing completing between `sample()` and `rb.hash.lock()`
+    // must be reported as NotJudged rather than a false CPU write.
+    let mut next_buf = vec![0x33u8; 4096];
+    let hash_33 = *blake3::hash(&next_buf).as_bytes();
+    let res = rb.compare_seqlocked(|| {
+        let sampled = *blake3::hash(&buf).as_bytes();
+        rb.begin_land();
+        rb.finish_land(Some(hash_33));
+        Some(sampled)
+    });
+    assert_eq!(res, Compared::NotJudged);
+
+    // Genuine CPU write after landing -> Different.
+    next_buf[0] ^= 0xFF;
+    let hash_cpu = *blake3::hash(&next_buf).as_bytes();
+    assert_eq!(
+        rb.compare_seqlocked(|| Some(hash_cpu)),
+        Compared::Different { now: hash_cpu, seq: 4, had_hash: true }
+    );
+}
+
+#[test]
+fn seqlock_concurrent_land_and_upload_never_produce_false_different() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    const LEN: usize = 256;
+    let storage: Arc<Vec<std::sync::atomic::AtomicU8>> =
+        Arc::new((0..LEN).map(|_| std::sync::atomic::AtomicU8::new(0)).collect());
+    let init = vec![0u8; LEN];
+    let rb = test_readback(&init);
+    let done = Arc::new(AtomicBool::new(false));
+    let equal_count = Arc::new(AtomicUsize::new(0));
+    let not_judged_count = Arc::new(AtomicUsize::new(0));
+    let false_diff_count = Arc::new(AtomicUsize::new(0));
+
+    let readers: Vec<_> = (0..2)
+        .map(|_| {
+            let storage = storage.clone();
+            let rb = rb.clone();
+            let done = done.clone();
+            let equal_count = equal_count.clone();
+            let not_judged_count = not_judged_count.clone();
+            let false_diff_count = false_diff_count.clone();
+            std::thread::spawn(move || {
+                let mut local = [0u8; LEN];
+                while !done.load(Ordering::Acquire) {
+                    let outcome = rb.compare_seqlocked(|| {
+                        for (dst, src) in local.iter_mut().zip(storage.iter()) {
+                            *dst = src.load(Relaxed);
+                        }
+                        Some(*blake3::hash(&local).as_bytes())
+                    });
+                    match outcome {
+                        Compared::Equal(_, _) => {
+                            equal_count.fetch_add(1, Relaxed);
+                        }
+                        Compared::NotJudged => {
+                            not_judged_count.fetch_add(1, Relaxed);
+                        }
+                        Compared::Different { .. } => {
+                            false_diff_count.fetch_add(1, Relaxed);
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+
+    let mut scratch = [0u8; LEN];
+    for step in 1u32..=20_000 {
+        let byte = (step & 0xFF) as u8;
+        scratch.fill(byte);
+        let hash = *blake3::hash(&scratch).as_bytes();
+        rb.begin_land();
+        for dst in storage.iter() {
+            dst.store(byte, Relaxed);
         }
-        shadow.gpu_writes(&list, guest.address() as u64, 4);
-        list.close();
-        let mut tail = None;
-        copyback::behind(host, &[&list], u64::from(turn) + 1, &mut Vec::new(), &mut tail);
-        let mut commands = vec![Some(list.list.cast().unwrap())];
-        tail.expect("readback commands").close(u64::from(turn) + 1, &mut commands);
-        gpu_finished(host, &queue, &commands);
-        list.land_readbacks_for_test();
-        let want = (0..rounds).fold(1u32, |v, _| v.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
-        // SAFETY: delivery has ended on this thread; the guest owns SIZE bytes.
-        let got = unsafe { guest.pointer().cast::<u32>().read_unaligned() };
-        eprintln!("turn {turn}: landed {got:#010x}, the shader stored {want:#010x}");
-        if got != want {
-            late.push(turn);
+        rb.finish_land(Some(hash));
+        if step % 16 == 0 {
+            rb.finish_upload(hash);
         }
     }
-    assert!(late.is_empty(), "copied ahead of the shader's write in turns {late:?}");
+
+    // The writer can starve the readers, so an Equal while it runs is not
+    // guaranteed. It has stopped with the hash of the bytes it left
+    // published, so every compare from here on is uncontested and must be
+    // Equal: wait, bounded, for one before stopping the readers.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while equal_count.load(Relaxed) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    done.store(true, Ordering::Release);
+    for r in readers {
+        r.join().unwrap();
+    }
+
+    assert_eq!(
+        false_diff_count.load(Relaxed),
+        0,
+        "concurrent landings/uploads must never cause false CPU-write detections (equal={}, not_judged={})",
+        equal_count.load(Relaxed),
+        not_judged_count.load(Relaxed)
+    );
+    assert!(
+        equal_count.load(Relaxed) > 0,
+        "readers must judge an uncontested compare Equal (not_judged={})",
+        not_judged_count.load(Relaxed)
+    );
+}
+
+#[test]
+fn m6_host_copyback_ring_publishes_without_guest_landing() {
+    use crate::m6_host::{Member, retail};
+    crate::perf_flags::with_forced(crate::perf_flags::M6_DE_UMA, true, || {
+        let host = crate::host::host().expect("D3D12 host");
+        let mut guest = Guest::new();
+        guest.fill(0..SIZE, 0xab);
+        let shadow = guest.create();
+        let resource = guest.address() + 8;
+        retail::created(resource, guest.address(), SIZE, false);
+        let allocation = retail::allocation(resource).unwrap();
+        let member = Member { owner: 0x33657f0, resource, subresource: 0 };
+        assert!(retail::bind_ring(member.owner, allocation));
+        assert!(retail::pin(member, true).is_none());
+
+        let submit = |value| {
+            let list = host.new_list().unwrap();
+            let source = upload(host, &[value; SIZE]);
+            // SAFETY: these live buffers are held through the synchronous submission.
+            unsafe { list.list().CopyBufferRegion(&shadow.buffer, 0, &source, 0, SIZE as u64) };
+            shadow.gpu_writes(&list, guest.address() as u64, SIZE as u64);
+            barriers::wait(&list, barriers::Wait::CopyAfter);
+            list.mark_work();
+            list.close();
+            host.execute(&[&list]);
+        };
+        submit(0x12);
+        let first = retail::pin(member, true).expect("submitted M6 snapshot");
+        assert_eq!(first.bytes().unwrap(), &[0x12; SIZE]);
+        submit(0x35);
+        let last = retail::pin(member, true).unwrap();
+        assert!(last.ticket().generation > first.ticket().generation);
+        assert_eq!(last.bytes().unwrap(), &[0x35; SIZE]);
+        assert_eq!(first.bytes().unwrap(), &[0x12; SIZE]);
+        // SAFETY: the guest fixture is live for the full extent.
+        assert_eq!(unsafe { std::slice::from_raw_parts(guest.pointer(), SIZE) }, &[0xab; SIZE]);
+        retail::upload_seed_next_gen(&last, &HEADWORD).unwrap();
+        let list = host.new_list().unwrap();
+        shadow.gpu_writes(&list, guest.address() as u64, SIZE as u64);
+        list.mark_work();
+        list.close();
+        host.execute(&[&list]);
+        let next = retail::pin(member, true).unwrap();
+        let bytes = next.bytes().unwrap();
+        assert_eq!(&bytes[..HEADWORD.len()], &HEADWORD);
+        assert_eq!(&bytes[HEADWORD.len()..], &[0x35; SIZE - HEADWORD.len()]);
+
+        let rb = shadow.readback().unwrap();
+        let seq = rb.seq.load(Relaxed);
+        closing(rb);
+        assert_eq!(rb.seq.load(Relaxed), seq);
+        assert_eq!(rb.landed_sent.load(Relaxed), 0);
+
+        guest.release();
+        retail::destroyed(resource);
+        retail::created(resource, guest.address(), SIZE, false);
+        assert_ne!(retail::allocation(resource), Some(allocation));
+        assert!(!retail::valid(last.ticket()));
+        assert!(retail::pin(member, false).is_none());
+        assert_eq!(last.bytes().unwrap(), &[0x35; SIZE]);
+        retail::destroyed(resource);
+    });
+}
+
+fn vfx_submit(host: &Host, guest: &Guest, shadow: &Arc<Shadow>, fill: Option<u8>) {
+    let list = host.new_list().unwrap();
+    let source = fill.map(|value| upload(host, &[value; SIZE]));
+    if let Some(source) = &source {
+        unsafe { list.list().CopyBufferRegion(&shadow.buffer, 0, source, 0, SIZE as u64) };
+    }
+    shadow.gpu_writes(&list, guest.address() as u64, SIZE as u64);
+    if source.is_some() {
+        barriers::wait(&list, barriers::Wait::CopyAfter);
+    }
+    list.mark_work();
+    list.close();
+    host.execute(&[&list]);
+}
+
+fn vfx_ring(guest: &Guest) -> (Arc<Shadow>, crate::m6_host::Member) {
+    use crate::m6_host::{Member, retail};
+    let shadow = guest.create();
+    let resource = guest.address() + 8;
+    retail::created(resource, guest.address(), SIZE, false);
+    let member = Member { owner: 0x33657f0, resource, subresource: 0 };
+    assert!(retail::bind_ring(member.owner, retail::allocation(resource).unwrap()));
+    (shadow, member)
+}
+
+fn m6_counter(name: &str) -> u64 {
+    crate::m6_host::timing::summary()
+        .split(' ')
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')?.parse().ok())
+        .unwrap_or_else(|| panic!("no M6 counter {name}"))
+}
+
+#[test]
+fn m6_host_vfx_seed_lands_with_the_next_submission_byte_for_byte() {
+    use crate::m6_host::retail;
+    crate::perf_flags::with_forced(crate::perf_flags::M6_DE_UMA, true, || {
+        let host = crate::host::host().expect("D3D12 host");
+        let guest = Guest::new();
+        let (shadow, member) = vfx_ring(&guest);
+        vfx_submit(host, &guest, &shadow, Some(0x35));
+        let first = retail::pin(member, true).unwrap();
+        vfx_submit(host, &guest, &shadow, Some(0x47));
+        let last = retail::pin(member, true).unwrap();
+        assert!(retail::upload_seed_next_gen(&first, &HEADWORD).is_err());
+
+        let seed: Vec<u8> = (0..0x300usize).map(|i| (i * 7 + 3) as u8).collect();
+        retail::upload_seed_next_gen(&last, &seed).unwrap();
+        vfx_submit(host, &guest, &shadow, None);
+        let next = retail::pin(member, true).unwrap();
+        assert!(next.ticket().generation > last.ticket().generation);
+        let mut expected = vec![0x47; SIZE];
+        expected[..seed.len()].copy_from_slice(&seed);
+        assert_eq!(next.bytes().unwrap(), &expected[..]);
+        assert_eq!(last.bytes().unwrap(), &[0x47; SIZE]);
+
+        assert!(retail::upload_seed_next_gen(&last, &HEADWORD).is_err());
+        vfx_submit(host, &guest, &shadow, None);
+        assert_eq!(retail::pin(member, true).unwrap().bytes().unwrap(), &expected[..]);
+        assert_eq!(unsafe { std::slice::from_raw_parts(guest.pointer(), SIZE) }, &[0; SIZE]);
+
+        guest.release();
+        retail::destroyed(member.resource);
+    });
+}
+
+#[test]
+fn stage_readback_sends_only_its_span_at_an_offset() {
+    let host = crate::host::host().expect("D3D12 host");
+    let guest = Guest::new();
+    let shadow = guest.create();
+    let address = guest.address() as u64;
+    let mut expected: Vec<u8> = (0..SIZE).map(|i| (i * 13 + (i >> 9)) as u8).collect();
+    let list = host.new_list().unwrap();
+    let prior = upload(host, &expected);
+    unsafe { list.list().CopyBufferRegion(&shadow.buffer, shadow.offset(address), &prior, 0, SIZE as u64) };
+    list.mark_work();
+    list.close();
+    host.execute(&[&list]);
+
+    let at = 0x1234;
+    let span = [0xc3; 0x200];
+    assert!(!shadow::stage_readback(&shadow, address - 1, &span));
+    assert!(!shadow::stage_readback(&shadow, address + SIZE as u64 - 0x10, &span[..0x20]));
+    assert!(!shadow::stage_readback(&shadow, address + at as u64, &[]));
+    assert!(shadow::stage_readback(&shadow, address + at as u64, &span));
+    expected[at..at + span.len()].copy_from_slice(&span);
+
+    let out = host.read_back_buffer(Pool::ReadBack, SIZE as u64).unwrap();
+    let list = host.new_list().unwrap();
+    list.mark_work();
+    unsafe { list.list().CopyBufferRegion(&out, 0, &shadow.buffer, shadow.offset(address), SIZE as u64) };
+    list.close();
+    host.execute(&[&list]);
+    let mut mapped = std::ptr::null_mut();
+    unsafe {
+        out.Map(0, None, Some(&mut mapped)).unwrap();
+        let got = std::slice::from_raw_parts(mapped.cast::<u8>(), SIZE);
+        assert_eq!(got.iter().zip(&expected).position(|(a, b)| a != b), None);
+        out.Unmap(0, None);
+    }
+    guest.release();
+}
+
+#[test]
+#[ignore = "reads the process-wide M6 counters and upload queue, so run alone"]
+fn m6_host_vfx_seed_rides_the_next_submission_without_a_private_list() {
+    use crate::m6_host::retail;
+    crate::perf_flags::with_forced(crate::perf_flags::M6_DE_UMA, true, || {
+        let host = crate::host::host().expect("D3D12 host");
+        let guest = Guest::new();
+        let (shadow, member) = vfx_ring(&guest);
+        vfx_submit(host, &guest, &shadow, Some(0x35));
+        let last = retail::pin(member, true).unwrap();
+        let submits = m6_counter("cmdlist_submits");
+        let staged = m6_counter("upload_staged");
+        let uploads = m6_counter("upload_calls");
+        assert!(!shadow::owned_sends_waiting());
+        retail::upload_seed_next_gen(&last, &HEADWORD).unwrap();
+        assert!(shadow::owned_sends_waiting());
+        assert_eq!(m6_counter("cmdlist_submits"), submits);
+        assert_eq!(m6_counter("upload_staged"), staged + 1);
+        assert_eq!(m6_counter("upload_calls"), uploads + 1);
+        vfx_submit(host, &guest, &shadow, None);
+        assert!(!shadow::owned_sends_waiting());
+        assert_eq!(m6_counter("cmdlist_submits"), submits);
+        let bytes = retail::pin(member, true).unwrap().bytes().unwrap().to_vec();
+        assert_eq!(&bytes[..HEADWORD.len()], &HEADWORD);
+        assert_eq!(&bytes[HEADWORD.len()..], &[0x35; SIZE - HEADWORD.len()]);
+        guest.release();
+        retail::destroyed(member.resource);
+    });
 }

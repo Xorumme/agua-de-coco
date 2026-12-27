@@ -6,8 +6,8 @@
 //! the phase a stretch is in when it ends is charged it alone), the waits
 //! (in the queue before a worker takes the request; from the title's
 //! Submit to the status entry it polls), the queue's depth, the staging
-//! refusals, bypasses of waiting requests and the decoded-result store's
-//! counts. A release build keeps the same calls, which do nothing.
+//! refusals. A release build keeps
+//! the same calls, which do nothing.
 
 /// Where a worker's time goes while it runs a request.
 #[derive(Clone, Copy)]
@@ -16,13 +16,12 @@ pub(super) enum Phase {
     Read,
     Inflate,
     /// BCPack.
+    #[cfg_attr(not(feature = "bcpack"), allow(dead_code))]
     Unpack,
     /// Writing the destination: everything in `into_destination` outside
     /// the decode it runs (page arrays, views, a buffer's copy).
     Write,
-    /// Looking up and reading the decoded-result store, and copying a
-    /// decoded result for it.
-    Store,
+
 }
 
 /// How a request was served.
@@ -32,8 +31,8 @@ pub(super) enum Served {
     Plain,
     /// Inflated and/or unpacked.
     Decoded,
-    /// Its decoded bytes came from the store.
-    Stored,
+    /// Served by a prebaked texture or the native queue.
+    Bridged,
     Failed,
 }
 
@@ -65,9 +64,6 @@ mod off {
     pub(crate) fn status_written(_: Stamp) {}
     pub(crate) fn depth(_: usize) {}
     pub(crate) fn refused() {}
-    pub(crate) fn bypassed(_: usize) {}
-    pub(crate) fn capped_start() {}
-    pub(crate) fn capped_probe() {}
 }
 
 #[cfg(feature = "diagnostics")]
@@ -77,7 +73,7 @@ mod on {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::time::Instant;
 
-    use super::super::{BCPACK, MEMORY_SOURCE, Request, ZLIB, store};
+    use super::super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
     use super::{Phase, Served};
 
     /// When a request or status entry was submitted.
@@ -90,8 +86,8 @@ mod on {
         }
     }
 
-    const PHASES: usize = 5;
-    /// Plain, decoded, stored (failed requests are counted, not timed).
+    const PHASES: usize = 4;
+    /// Plain, decoded, bridged (failed requests are counted, not timed).
     const SERVED: usize = 3;
     /// Kinds: plain, zlib, BCPack by BC format (2 + format), zlib then
     /// BCPack (18 + format).
@@ -111,25 +107,11 @@ mod on {
         [const { [const { AtomicU64::new(0) }; PHASES] }; SERVED];
     static REFUSED: AtomicU64 = AtomicU64::new(0);
     static DEPTH: AtomicU64 = AtomicU64::new(0);
-    static HEADS: HeadStats = HeadStats::new();
-    static WAITS: Mutex<Option<Interval>> = Mutex::new(None);
-
-    /// Microseconds from Submit to a worker taking a request or writing a status.
-    struct Interval {
-        since: Instant,
-        queue: Vec<u32>,
-        status: Vec<u32>,
-    }
-
-    impl Interval {
-        fn new() -> Self {
-            Self {
-                since: Instant::now(),
-                queue: Vec::new(),
-                status: Vec::new(),
-            }
-        }
-    }
+    /// Microseconds: each request's wait in the queue, each status entry's
+    /// from its Submit.
+    static QUEUE_US: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static STATUS_US: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
     thread_local! {
         /// The phase this worker is in and since when, and the nanoseconds
@@ -162,17 +144,14 @@ mod on {
 
     /// A worker takes a request submitted at `queued`.
     pub(crate) fn started(queued: Stamp) {
-        push(&WAITS, queued, |waits| &mut waits.queue);
+        push(&QUEUE_US, queued.0.elapsed().as_micros());
+        SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now);
     }
 
-    fn push(
-        waits: &Mutex<Option<Interval>>,
-        stamp: Stamp,
-        list: impl FnOnce(&mut Interval) -> &mut Vec<u32>,
-    ) {
-        let us = stamp.0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
-        let mut interval = waits.lock().unwrap_or_else(|e| e.into_inner());
-        list(interval.get_or_insert_with(Interval::new)).push(us);
+    fn push(list: &Mutex<Vec<u32>>, us: u128) {
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(us.min(u128::from(u32::MAX)) as u32);
     }
 
     /// A worker has run `request`.
@@ -196,7 +175,7 @@ mod on {
         let served = match served {
             Served::Plain => 0,
             Served::Decoded => 1,
-            Served::Stored => 2,
+            Served::Bridged => 2,
             Served::Failed => {
                 FAILED.fetch_add(1, Relaxed);
                 return;
@@ -210,7 +189,7 @@ mod on {
     }
 
     pub(crate) fn status_written(submitted: Stamp) {
-        push(&WAITS, submitted, |waits| &mut waits.status);
+        push(&STATUS_US, submitted.0.elapsed().as_micros());
     }
 
     /// Requests waiting for a worker after a submission.
@@ -223,49 +202,6 @@ mod on {
         REFUSED.fetch_add(1, Relaxed);
     }
 
-    struct HeadStats {
-        max_head_bypasses: AtomicU64,
-        capped_starts: AtomicU64,
-        capped_probes: AtomicU64,
-    }
-
-    impl HeadStats {
-        const fn new() -> Self {
-            Self {
-                max_head_bypasses: AtomicU64::new(0),
-                capped_starts: AtomicU64::new(0),
-                capped_probes: AtomicU64::new(0),
-            }
-        }
-
-        fn bypassed(&self, count: usize) {
-            self.max_head_bypasses.fetch_max(count as u64, Relaxed);
-        }
-
-        fn drain(&self) -> (u64, u64, u64) {
-            (
-                take(&self.max_head_bypasses),
-                take(&self.capped_starts),
-                take(&self.capped_probes),
-            )
-        }
-    }
-
-    /// One front's cumulative count after another request actually started ahead of it.
-    pub(crate) fn bypassed(count: usize) {
-        HEADS.bypassed(count);
-    }
-
-    /// A front at its bypass cap started.
-    pub(crate) fn capped_start() {
-        HEADS.capped_starts.fetch_add(1, Relaxed);
-    }
-
-    /// Nothing started while a capped front waited, even if no front would have fit.
-    pub(crate) fn capped_probe() {
-        HEADS.capped_probes.fetch_add(1, Relaxed);
-    }
-
     fn take(a: &AtomicU64) -> u64 {
         a.swap(0, Relaxed)
     }
@@ -275,7 +211,8 @@ mod on {
     }
 
     /// Median, 99th percentile and worst, in ms, and how many.
-    fn spread(mut us: Vec<u32>) -> String {
+    fn spread(list: &Mutex<Vec<u32>>) -> String {
+        let mut us = std::mem::take(&mut *list.lock().unwrap_or_else(|e| e.into_inner()));
         if us.is_empty() {
             return "none".into();
         }
@@ -290,27 +227,20 @@ mod on {
         )
     }
 
-    // Take the samples before logging. A filtered debug event never evaluates
-    // its arguments. A Submit with only a status can start an interval too.
-    fn take_interval(
-        waits: &Mutex<Option<Interval>>,
-        counts: &[AtomicU64; KINDS],
-    ) -> Option<(Interval, [u64; KINDS])> {
-        let mut slot = waits.lock().unwrap_or_else(|e| e.into_inner());
-        let interval = slot.take()?;
-        let requests = counts.each_ref().map(take);
-        if requests.iter().sum::<u64>() > 0 {
-            *slot = Some(Interval::new());
-        }
-        Some((interval, requests))
-    }
-
-    /// The lines, every five seconds while requests run.
+    /// The lines, every five seconds while requests run. An interval
+    /// starts at the first request after an idle one, else at the last
+    /// report.
     pub(crate) fn report() {
-        let Some((interval, requests)) = take_interval(&WAITS, &REQUESTS) else {
+        let mut interval = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(since) = interval.take() else {
             return;
         };
-        let seconds = interval.since.elapsed().as_secs_f64();
+        let requests: [u64; KINDS] = std::array::from_fn(|k| take(&REQUESTS[k]));
+        if requests.iter().sum::<u64>() > 0 {
+            *interval = Some(Instant::now());
+        }
+        drop(interval);
+        let seconds = since.elapsed().as_secs_f64();
         let bytes: [u64; KINDS] = std::array::from_fn(|k| take(&BYTES[k]));
         let name = |k: usize| match k {
             0 => "plain".to_string(),
@@ -323,14 +253,14 @@ mod on {
             .map(|k| format!("{} {} ({:.1} MB)", name(k), requests[k], mb(bytes[k])))
             .collect();
         let sources = SOURCES.each_ref().map(take);
-        let failed = take(&FAILED);
         tracing::debug!(
             "dstorage requests, last {seconds:.1} s: {} ({:.1} MB of destination; file sources {}, memory {}), \
-             failed {failed}; by kind: {}",
+             failed {}; by kind: {}",
             requests.iter().sum::<u64>(),
             mb(bytes.iter().sum()),
             sources[0],
             sources[1],
+            take(&FAILED),
             kinds.join(", ")
         );
         let sizes = BY_SIZE.each_ref().map(take);
@@ -340,7 +270,7 @@ mod on {
             sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], sizes[6], sizes[7]
         );
         let mut busy = 0;
-        let served: Vec<String> = ["plain", "decoded", "from the store"]
+        let served: Vec<String> = ["plain", "decoded", "bridged"]
             .iter()
             .enumerate()
             .map(|(s, what)| {
@@ -350,73 +280,30 @@ mod on {
                 busy += ns.iter().sum::<u64>();
                 let per = |p: usize| ns[p] as f64 / 1e6 / n.max(1) as f64;
                 format!(
-                    "{what} {n} ({:.1} MB): read {:.2}, inflate {:.2}, unpack {:.2}, write {:.2}, store {:.2} \
+                    "{what} {n} ({:.1} MB): read {:.2}, inflate {:.2}, unpack {:.2}, write {:.2} \
                      ({:.1} s in all)",
                     mb(b),
                     per(0),
                     per(1),
                     per(2),
                     per(3),
-                    per(4),
                     ns.iter().sum::<u64>() as f64 / 1e9
                 )
             })
             .collect();
         tracing::debug!(
             "dstorage time per request, ms by phase (workers busy on average {:.2}): {}",
-            busy as f64 / 1e9 / seconds.max(f64::EPSILON),
+            busy as f64 / 1e9 / seconds,
             served.join("; ")
         );
         let (waiting, running) = super::super::depth_now();
-        let (max_head_bypasses, capped_starts, capped_probes) = HEADS.drain();
-        let depth = take(&DEPTH);
-        let refused = take(&REFUSED);
         tracing::debug!(
             "dstorage waits: in the queue {}; Submit to status entry {}; queue now {waiting} waiting, {running} \
-             running, most waiting after a Submit {depth}; staging refusals {refused}; \
-             max_head_bypasses={max_head_bypasses} capped_starts={capped_starts} capped_probes={capped_probes}",
-            spread(interval.queue),
-            spread(interval.status)
+             running, most waiting after a Submit {}; staging refusals {}",
+            spread(&QUEUE_US),
+            spread(&STATUS_US),
+            take(&DEPTH),
+            take(&REFUSED)
         );
-        store::report();
-    }
-
-    #[test]
-    fn wait_samples_drain_between_intervals_even_without_a_read() {
-        let counts = [const { AtomicU64::new(0) }; KINDS];
-        let waits = Mutex::new(None);
-        push(&waits, Stamp::now(), |w| &mut w.status);
-        let (status_only, _) = take_interval(&waits, &counts).unwrap();
-        assert!(status_only.queue.is_empty());
-        assert_eq!(status_only.status.len(), 1);
-        assert!(take_interval(&waits, &counts).is_none());
-
-        push(&waits, Stamp::now(), |w| &mut w.queue);
-        push(&waits, Stamp::now(), |w| &mut w.status);
-        counts[0].store(1, Relaxed);
-        let (first, requests) = take_interval(&waits, &counts).unwrap();
-        assert_eq!(requests[0], 1);
-        assert_eq!(first.queue.len(), 1);
-        assert_eq!(first.status.len(), 1);
-
-        let (next, requests) = take_interval(&waits, &counts).unwrap();
-        assert_eq!(requests[0], 0);
-        assert!(next.queue.is_empty() && next.status.is_empty());
-        assert!(take_interval(&waits, &counts).is_none());
-    }
-
-    #[test]
-    fn head_stats_keep_the_highest_count_only_until_drained() {
-        let heads = HeadStats::new();
-        heads.bypassed(1);
-        heads.bypassed(4);
-        heads.bypassed(2);
-        heads.capped_starts.store(1, Relaxed);
-        heads.capped_probes.store(3, Relaxed);
-        assert_eq!(heads.drain(), (4, 1, 3));
-        assert_eq!(heads.drain(), (0, 0, 0));
-
-        heads.bypassed(1);
-        assert_eq!(heads.drain(), (1, 0, 0));
     }
 }

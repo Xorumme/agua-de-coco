@@ -1,45 +1,28 @@
-# Contributing to VODKA
+# Contributing to larp
 
-The most useful contribution is a problem you can reproduce and a change someone else can verify. A good report, independent test or confirmation that a bug is fixed on the latest release can save as much review time as a patch.
+Thank you for helping improve `larp`! Because this project moves fast across Windows NVIDIA, Windows AMD, and Linux/Proton, please follow these guidelines so maintainers can review and merge your work quickly and safely.
 
-## Before you write code
+## Pull Request Rules
+1. **Keep PRs small and focused.** One PR = one bug fix, optimization, or feature. Large multi-feature PRs are hard to bisect and will be asked to split.
+2. **Never break Windows NVIDIA Stable (`main`).** Any AMD-only or Linux/Wine-only workaround must be cleanly vendor-gated (`is_amd()`, `on_wine()`) or target `amd-test` / `linux-test`.
+3. **State cache impact honestly.** Any change to `crates/larp-shader/` or `shaders/` invalidates users' compiled shader/pipeline caches — note `NONE`, `PARTIAL`, or `FULL` in the PR template.
+4. **Add tests and report real hardware honestly.** Always run:
+   ```pwsh
+   cargo test --workspace
+   cargo check --workspace --features diagnostics
+   cargo build --release -p larp
+   ```
+   Clearly state whether a change was tested in-game (and on which GPU/driver/OS) or unit-tested only.
+5. **Respect `blobs.rs` scoping (PR #376).** Native Windows PSO blobs must stay scoped by adapter, driver version, and PIX mode (`legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass).
+6. **Pure LF on Linux scripts.** All files under `linux/` must use LF line endings and pass `bash -n`.
+7. **Zero copyrighted or binary files.** Never commit `.exe`, `.dll`, `.pdb`, game files, dumps, keys, or piracy/repack links. All contributions are licensed under **GPL-3.0-or-later**.
 
-Search open issues and PRs. If someone has a fix, test it and share the result on that thread. Report bugs with the version, setup and minimum reproduction. Remove personal paths and identifying data from evidence. Never upload saves, proprietary game content, caches or unredacted dumps.
+## Becoming a Triage or Subsystem Maintainer
+Active contributors with a track record of clean, well-tested PRs or accurate log triage may be invited to:
+1. **Triage role:** label issues, request missing `zip-logs`, close verified duplicates.
+2. **Subsystem Reviewer / Maintainer:** review PRs in your area of expertise (GPU/D3D12, Shaders, AMD, Linux/Proton, Audio, Input). All merges to `main`, `amd-test`, and `linux-test` require green CI and PR review; release tags (`v*`) remain repository-admin only.
 
-Small, obvious bug fixes can go straight to a PR. For larger changes, link the report or discussion. For new features, substantial design changes and platform support, agree on scope with a maintainer first and link that decision. A measured regression counts as a bug.
-
-## One problem per PR
-
-Include every part needed for that fix, including configuration, translations and recovery paths. Split unrelated cleanup. Credit the original author and link the source when adapting other work. Maintain attribution and license notices even if the original PR is replaced.
-
-Use the [template](.github/pull_request_template.md) for drafts too. Give the steps that failed before, expected behavior, what you observed afterward and what remains untested. A passing test count alone leaves the reviewer guessing.
-
-- For UI changes attach before and after screenshots, or a short recording for motion and timing. Keep these out of the repository.
-- For graphics and performance give the GPU, driver, scene, settings, [measurement method](docs/development/performance.md), [cache state and invalidation](docs/development/shader-cache.md). Distinguish a shader validation result from a visible fix.
-- For crashes, input and saves give a reproduction and the negative case that must continue to work. Use synthetic save data.
-- Run [targeted checks](docs/development/testing.md). Say which checks or hardware were unavailable.
-
-## AI disclosure
-
-We accept work from any model. You own the result. End every PR with a visible `## AI Disclosure` section. If you used AI, identify the implementation model and harness, including delegates that wrote code. Separate review assistance. Use the name the tool actually reports. Never infer authorship from style.
-
-```markdown
-## AI Disclosure
-
-- Implementation: GPT-6.3 Astra via Codex
-- Review: Claude Opus 5.5 via OpenCode
-```
-
-For work with no AI assistance use this instead.
-
-```markdown
-## AI Disclosure
-
-No AI assistance used.
-```
-
-Repeat the implementation and review bullets for each model involved. For AI review of human code use `- Implementation: Human` with a review line. If your tool hides the model, use `Unknown model via Codex` with your actual harness. Omit unused review lines. An optional `- Human verification: ...` bullet records only checks a person performed. Put automated checks under How to verify.
-
-Disclosure is self-reported. The [offline checks](evals/README.md) exercise formatting with examples. The [verification digest](docs/development/agents.md) is read-only. Maintainers review scope and evidence individually. No PR limits, size labels or automatic disclosure checks are active.
-
-Hardware coverage is NVIDIA RTX and AMD RX 6000+ with at least 8 GB VRAM. Describe the supported portion of a mixed change and identify any hardware you could not verify.
+### Maintainer Triage Queues
+- **New issues to triage:** `is:issue is:open label:triage`
+- **Safe zero-recompile PRs to review first:** `is:pr is:open label:cache:none -label:size:XL`
+- **Verified & ready for final merge:** `is:pr is:open label:reviewed-ready`

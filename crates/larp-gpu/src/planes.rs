@@ -10,15 +10,20 @@
 //! it passes is the constant 0, 0, 1, 1) whatever its size, and the
 //! console's display lays them over each other.
 //!
-//! The window's back buffer has the first plane's resolution. Later planes
-//! are sampled over the full buffer and blended in the order the title
-//! gives them, so a 4K interface scales to a 1080p scene. The interface is
-//! premultiplied by its alpha when drawn into its cleared target, so the
-//! composition uses blend factors one and one minus source alpha.
+//! Here the window's back buffer is the screen: every plane is drawn over
+//! all of it, stretched if it is of another size, the base plane as it is
+//! and each other one, in the order the title gives them, blended over what
+//! is there by its alpha. The blend takes the plane's colours as already
+//! weighted by its alpha (one, one minus alpha): that is what blending
+//! interface elements into a cleared target leaves in it.
+//!
+//! The base is the first plane, except under an HDR output mode with two
+//! planes: there `frame_end` gives the interface first (sRGB, 8 bits) and
+//! the scene second (HDR10 colour space, 10 bits), and the scene is the
+//! base, the interface blended over it (`queue::base_plane`).
 //!
 //! Not read in the title: the blend its own one-plane path uses for the
-//! same picture, and the order under an HDR output mode, where `frame_end`
-//! gives the interface first (the layer reports no such mode).
+//! same picture.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -27,39 +32,15 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-const SOURCE: &str = concat!(include_str!("transfer.hlsl"), r#"
+const SOURCE: &str = r#"
 Texture2D<float4> plane : register(t0);
 SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
+    float exposure_mul;
     float paper_white_nits;
     uint flags;
-    float reduction;
-    uint  tonemap_mode;    // 0 off, 1 ACES, 2 Reinhard
-    float tonemap_peak;    // the curve's ceiling, in nits
+    float bar_u_scale;
 };
-// Own tone mapping on real light levels. The picture is in PQ here, so it is
-// decoded to nits, curved, and encoded back: a ceiling in nits means something
-// only on real light levels, which is why the curve lives at this point.
-float3 tonemap_curve(float3 nits, uint curve, float ceiling) {
-    if (curve == 0u) {
-        return nits;
-    }
-    // In multiples of the paper white, so the shape does not depend on how
-    // bright the panel is, then back to nits.
-    float paper = max(paper_white_nits, 1.0);
-    float3 x = max(nits, 0.0) / paper;
-    float3 t;
-    if (curve == 1u) {
-        // ACES, Narkowicz's rational fit.
-        t = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
-    } else {
-        // Extended Reinhard, the ceiling as the shoulder.
-        float peak = max(ceiling / paper, 1.0);
-        t = saturate(x * (1.0 + x / (peak * peak)) / (1.0 + x));
-    }
-    return t * min(paper, max(ceiling, 1.0));
-}
-
 struct Corner {
     float4 at : SV_Position;
     float2 uv : TEXCOORD0;
@@ -70,30 +51,61 @@ Corner corner(uint i : SV_VertexID) {
     c.at = float4(c.uv.x * 2.0 - 1.0, 1.0 - c.uv.y * 2.0, 0.0, 1.0);
     return c;
 }
-float4 correct_scene(Corner c) : SV_Target {
-    float4 col = plane.Sample(stretch, c.uv);
-    if (reduction > 0.0) {
-        bool hdr = (flags & 1u) != 0u;
-        bool srgb_view = (flags & 4u) != 0u;
-        float3 rgb = hdr ? pq_to_nits(col.rgb) : (srgb_view ? col.rgb : srgb_to_linear(col.rgb));
-        // Only neutralise the excess shared by red and green. Limit the
-        // blue lift to 30% of its light so saturated yellows stay yellow.
-        float lift = reduction * clamp(min(rgb.r, rgb.g) - rgb.b, 0.0, 0.30 * rgb.b);
-        // Subtract the added luminance in BT.2020 or BT.709, respectively.
-        rgb += lift * (float3(0.0, 0.0, 1.0) - (hdr ? 0.0593 : 0.0722));
-        if (lift > 0.0 || srgb_view)
-            col.rgb = hdr ? nits_to_pq(rgb) : linear_to_srgb(rgb);
+float3 pq_to_linear(float3 pq) {
+    float3 p = pow(max(pq, 0.0), 1.0 / 78.84375);
+    float3 num = max(p - 0.8359375, 0.0);
+    float3 den = max(18.8515625 - 18.6875 * p, 1e-6);
+    return pow(num / den, 1.0 / 0.1593017578125) * 10000.0;
+}
+float3 linear_to_pq(float3 nits) {
+    float3 y = saturate(nits / 10000.0);
+    float3 p = pow(y, 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
+}
+// Area-filter fetch: bilinear when upscaling/1:1, exact texel-coverage box
+// integral when downscaling (e.g. 3840x2160 HUD plane over 1440p/1080p) so thin UI text never shimmers.
+float4 fetch(Texture2D<float4> t, float2 uv) {
+    uint w, h;
+    t.GetDimensions(w, h);
+    float2 size = float2(w, h);
+    float2 step = float2(abs(ddx(uv.x)), abs(ddy(uv.y))) * size;
+    [branch] if (step.x <= 1.01 && step.y <= 1.01) {
+        return t.SampleLevel(stretch, uv, 0.0);
     }
-    // Only the scene is curved: an overlay plane is already display space and
-    // curving it again would wash the interface out.
-    if (tonemap_mode != 0u && ((flags & 1u) != 0u) && ((flags & 2u) == 0u)) {
-        float3 nits = pq_to_nits(col.rgb);
-        col.rgb = nits_to_pq(tonemap_curve(nits, tonemap_mode, tonemap_peak));
+    float2 lo = uv * size - 0.5 * step;
+    float2 hi = lo + step;
+    int2 first = int2(floor(lo));
+    int2 last = min(int2(ceil(hi)) - 1, first + 7);
+    int2 most = int2(w, h) - 1;
+    float4 sum = 0.0;
+    float total = 0.0;
+    [loop] for (int y = first.y; y <= last.y; ++y) {
+        float wy = max(min(hi.y, y + 1.0) - max(lo.y, float(y)), 0.0);
+        [loop] for (int x = first.x; x <= last.x; ++x) {
+            float wx = max(min(hi.x, x + 1.0) - max(lo.x, float(x)), 0.0);
+            float k = wx * wy;
+            sum += k * t.Load(int3(clamp(int2(x, y), int2(0, 0), most), 0));
+            total += k;
+        }
     }
-    return col;
+    return sum / max(total, 1e-6);
 }
 float4 texel(Corner c) : SV_Target {
-    float4 col = plane.Sample(stretch, c.uv);
+    float2 uv = c.uv;
+    if (bar_u_scale != 0.0) {
+        uv.x = (uv.x - 0.5) * bar_u_scale + 0.5;
+    }
+    float4 col = fetch(plane, saturate(uv));
+    if (uv.x < 0.0 || uv.x > 1.0) {
+        float4 l = plane.SampleLevel(stretch, float2(0.0, uv.y), 0);
+        float4 r = plane.SampleLevel(stretch, float2(1.0, uv.y), 0);
+        float a = min(l.a, r.a);
+        float m = max(max(l.r, max(l.g, l.b)), max(r.r, max(r.g, r.b)));
+        if (a < 0.90 || m > 0.03) {
+            discard;
+        }
+        col = float4(0.0, 0.0, 0.0, a);
+    }
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
     if ((flags & 2u) != 0u) {
         float alpha = saturate(col.a);
@@ -104,19 +116,59 @@ float4 texel(Corner c) : SV_Target {
             0.0690973 * lin709.r + 0.9195404 * lin709.g + 0.0113623 * lin709.b,
             0.0163914 * lin709.r + 0.0880133 * lin709.g + 0.8955953 * lin709.b
         );
-        col.rgb = nits_to_pq(lin2020 * paper_white_nits) * alpha;
+        col.rgb = linear_to_pq(lin2020 * paper_white_nits) * alpha;
         col.a = alpha;
+        return col;
+    }
+    if (exposure_mul != 1.0) {
+        if ((flags & 1u) != 0u) {
+            col.rgb = linear_to_pq(pq_to_linear(col.rgb) * exposure_mul);
+        } else {
+            float3 lin = pow(max(col.rgb, 0.0), 2.2) * exposure_mul;
+            col.rgb = pow(saturate(lin), 1.0 / 2.2);
+        }
     }
     return col;
 }
-"#);
+"#;
+
+/// Live exposure offset in EV (`LARP_EXPOSURE`, -2.0 to +2.0, 0.0 = off), stored as f32 bits.
+static EXPOSURE_EV: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the live exposure offset in EV (clamped to `-2.0..=2.0`, 0.0 = off).
+pub fn ask_exposure(ev: f64) {
+    let clamped = if ev.is_finite() { (ev as f32).clamp(-2.0, 2.0) } else { 0.0 };
+    EXPOSURE_EV.store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+/// Current exposure offset in EV.
+pub fn exposure_ev() -> f32 {
+    f32::from_bits(EXPOSURE_EV.load(Ordering::Relaxed))
+}
+
+/// Whether a non-zero exposure offset is currently active.
+pub(crate) fn exposure_active() -> bool {
+    exposure_ev().abs() > 1e-4
+}
+
+/// Status string for the F10 settings menu.
+pub fn exposure_status() -> String {
+    let ev = exposure_ev();
+    if ev.abs() <= 1e-4 {
+        String::new()
+    } else {
+        let sign_ev = format!("{ev:+.2}");
+        let mul = format!("{:.2}", ev.exp2());
+        larp_core::i18n::format("status.exposure_active", &[&sign_ev, &mul])
+    }
+}
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
 const VIEWS: u32 = 64;
 
 /// What the planes are drawn with: the heap of their views, the root
-/// signature, and a pipeline for each back buffer format and pass kind
+/// signature, and a pipeline for each back buffer format, blending or not
 /// (`None`: the host refused).
 struct Pass {
     views: ID3D12DescriptorHeap,
@@ -125,7 +177,7 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    made: Mutex<Vec<(i32, PassKind, Option<ID3D12PipelineState>)>>,
+    made: Mutex<Vec<(i32, bool, Option<ID3D12PipelineState>)>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -169,7 +221,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 5,
+                        Num32BitValues: 4,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -221,30 +273,28 @@ impl Pass {
         }
     }
 
-    /// Pipeline for the target format and the layer being drawn.
-    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, kind: PassKind) -> Option<ID3D12PipelineState> {
+    /// The pipeline that draws into a target of `format`, blending over it
+    /// (`blend`) or not.
+    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> Option<ID3D12PipelineState> {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, kind)) {
+        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, blend)) {
             return pipeline.clone();
         }
-        let pipeline = match self.make(device, format, kind) {
+        let pipeline = match self.make(device, format, blend) {
             Ok(pipeline) => Some(pipeline),
             Err(e) => {
-                tracing::warn!(error = %e, format = format.0, ?kind, "present planes: no pipeline to draw one, it is not shown");
+                tracing::warn!(error = %e, format = format.0, blend, "present planes: no pipeline to draw one, it is not shown");
                 None
             }
         };
-        made.push((format.0, kind, pipeline.clone()));
+        made.push((format.0, blend, pipeline.clone()));
         pipeline
     }
 
-    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, kind: PassKind) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
         let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        // The regular scene and UI shaders contain no correction math or branch.
-        let entry = if kind == PassKind::Corrected { s!("correct_scene") } else { s!("texel") };
-        let ps = crate::host::compile(SOURCE, entry, s!("ps_5_1"))?;
-        let blend = kind == PassKind::Overlay;
+        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -286,37 +336,114 @@ impl Pass {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PassKind {
-    Scene,
-    Overlay,
-    Corrected,
+/// Records into `list`, a list of the layer's own, the draw of `plane`
+/// over all of `back`: `back` a render target of `size` and `format`,
+/// `plane` readable by pixel shaders and viewed as `viewed`; blended over
+/// what `back` holds (`blend`) or in place of it. The draw sets the list's
+/// descriptor heap, root signature, pipeline, target, viewport, scissor
+/// and topology and puts none of them back. False if nothing was drawn.
+/// Computes an aspect-preserving viewport inside `buf` (`[buf_w, buf_h]`) for a window
+/// client size `win` (`[win_w, win_h]`) so DWM's stretch onto 16:10 (`1920x1200`),
+/// 21:9 (`3440x1440`), or 32:9 (`5120x1440`) monitors produces unstretched square pixels
+/// with black letterbox/pillarbox bars (Issue #22). Returns `None` when the aspect ratio
+/// already matches within 1% (all 16:9 monitors) or when `LARP_STRETCH=1` is set.
+fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
+    if buf[0] == 0 || buf[1] == 0 || win[0] == 0 || win[1] == 0 {
+        return None;
+    }
+    let buf_ar = buf[0] as f32 / buf[1] as f32;
+    let win_ar = win[0] as f32 / win[1] as f32;
+    if (win_ar - buf_ar).abs() / buf_ar < 0.01 {
+        return None;
+    }
+    let (bw, bh) = (buf[0] as f32, buf[1] as f32);
+    let (x, y, w, h) = if win_ar < buf_ar {
+        // Taller monitor (e.g. 1920x1200 16:10): letterbox top & bottom.
+        let h = bh * (win_ar / buf_ar);
+        (0.0, (bh - h) * 0.5, bw, h)
+    } else {
+        // Wider monitor (e.g. 3440x1440 21:9, 5120x1440 32:9): pillarbox left & right.
+        let w = bw * (buf_ar / win_ar);
+        ((bw - w) * 0.5, 0.0, w, bh)
+    };
+    Some(D3D12_VIEWPORT {
+        TopLeftX: x,
+        TopLeftY: y,
+        Width: w,
+        Height: h,
+        MinDepth: 0.0,
+        MaxDepth: 1.0,
+    })
 }
 
-impl Layer {
-    fn kind(&self) -> PassKind {
-        match self {
-            Self::Scene => PassKind::Scene,
-            Self::Overlay => PassKind::Overlay,
-            Self::Corrected(..) => PassKind::Corrected,
-        }
+fn stretch() -> bool {
+    static STRETCH: OnceLock<bool> = OnceLock::new();
+    *STRETCH.get_or_init(|| std::env::var("LARP_STRETCH").is_ok_and(|v| v.trim() == "1"))
+}
+
+pub fn picture_area(client: [u32; 2], buf: (u32, u32)) -> [f32; 4] {
+    picture_area_for(client, buf, stretch())
+}
+
+fn picture_area_for(client: [u32; 2], buf: (u32, u32), stretch: bool) -> [f32; 4] {
+    let (bw, bh) = (buf.0 as f32, buf.1 as f32);
+    match (!stretch).then(|| aspect_viewport_for([buf.0, buf.1], client)).flatten() {
+        Some(v) => [v.TopLeftX / bw, v.TopLeftY / bh, v.Width / bw, v.Height / bh],
+        None => [0.0, 0.0, 1.0, 1.0],
     }
 }
 
-pub(crate) enum Layer {
-    Scene,
-    Overlay,
-    /// The colour filter's pass: a reduction strength in 0..=1, and the tone
-    /// curve to run on the scene (`crate::tonemap`: 0 off, 1 ACES, 2 Reinhard).
-    Corrected(f32, u8),
+pub fn interface_area(client: [u32; 2], output: (u32, u32), stage: (u32, u32)) -> [f32; 4] {
+    interface_area_for(client, output, stage, stretch())
 }
 
-/// Records into `list`, a list of the layer's own, the draw of `plane`
-/// over all of `back`: `back` a render target of `size` and `format`,
-/// `plane` readable by pixel shaders and viewed as `viewed`; overlays blend
-/// over what `back` holds, scenes replace it. The draw sets the list's
-/// descriptor heap, root signature, pipeline, target, viewport, scissor
-/// and topology and puts none of them back. False if nothing was drawn.
+fn interface_area_for(client: [u32; 2], output: (u32, u32), stage: (u32, u32), stretch: bool) -> [f32; 4] {
+    let mut area = picture_area_for(client, output, stretch);
+    if output.1 == 0 || u64::from(stage.0) * 9 != u64::from(stage.1) * 16 {
+        return area;
+    }
+    let share = output.1 as f32 * 16.0 / 9.0 / output.0 as f32;
+    if share < 1.0 {
+        area[0] += area[2] * (1.0 - share) * 0.5;
+        area[2] *= share;
+    } else if share > 1.0 {
+        area[1] += area[3] * (1.0 - 1.0 / share) * 0.5;
+        area[3] /= share;
+    }
+    area
+}
+
+pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
+    if stretch() {
+        return None;
+    }
+    let win = crate::host::shown_client_size()?;
+    aspect_viewport_for(buf, win)
+}
+
+fn interface_u_scale(size: [u32; 2], plane: [u64; 2]) -> f32 {
+    if size[0] == 0 || size[1] == 0 || plane[1] == 0 || plane[0] * 9 != plane[1] * 16 {
+        return 0.0;
+    }
+    if u64::from(size[0]) * 9 <= u64::from(size[1]) * 16 {
+        return 0.0;
+    }
+    size[0] as f32 / (size[1] as f32 * 16.0 / 9.0)
+}
+
+fn interface_viewport(vp: D3D12_VIEWPORT, size: [u32; 2], plane: [u64; 2]) -> D3D12_VIEWPORT {
+    if plane[1] == 0 || plane[0] * 9 != plane[1] * 16 || u64::from(size[0]) * 9 >= u64::from(size[1]) * 16 {
+        return vp;
+    }
+    let height = vp.Height * (size[0] as f32 * 9.0 / 16.0) / size[1] as f32;
+    D3D12_VIEWPORT { TopLeftY: vp.TopLeftY + (vp.Height - height) * 0.5, Height: height, ..vp }
+}
+
+fn maps_interface(blend: bool, hud_layout: bool, native: Option<(u32, u32)>, size: [u32; 2]) -> bool {
+    blend && !hud_layout && native == Some((size[0], size[1]))
+}
+
+#[inline(never)]
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
@@ -325,26 +452,10 @@ pub(crate) fn record(
     format: DXGI_FORMAT,
     plane: &ID3D12Resource,
     viewed: DXGI_FORMAT,
-    layer: Layer,
+    blend: bool,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
-    let Some(pipeline) = pass.pipeline(&host.device, format, layer.kind()) else { return false };
-    draw(pass, &host.device, list, &pipeline, host.rtv(0, Some(back), None), size, plane, viewed, layer, crate::hdr::hdr_active());
-    true
-}
-
-fn draw(
-    pass: &Pass,
-    device: &ID3D12Device,
-    list: &ID3D12GraphicsCommandList,
-    pipeline: &ID3D12PipelineState,
-    target: D3D12_CPU_DESCRIPTOR_HANDLE,
-    size: [u32; 2],
-    plane: &ID3D12Resource,
-    viewed: DXGI_FORMAT,
-    layer: Layer,
-    hdr: bool,
-) {
+    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
     let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: viewed,
@@ -356,72 +467,204 @@ fn draw(
     };
     let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + (slot * pass.step) as usize };
     let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) };
+    let target = host.rtv(0, Some(back), None);
     // SAFETY: an open list; a slot of our heap; live resources and objects
     // (the pass's own live as long as the process).
     unsafe {
-        device.CreateShaderResourceView(plane, Some(&view), cpu);
+        host.device.CreateShaderResourceView(plane, Some(&view), cpu);
         crate::shows::wrote(cpu, Some(plane), "as a pass's view of a plane");
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
-        list.SetPipelineState(pipeline);
+        list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        let blend = matches!(layer, Layer::Overlay);
-        let mut flags: u32 = if hdr && blend {
+        let hdr = crate::hdr::hdr_active();
+        let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
+        let paper_white = crate::hdr::paper_white();
+        let flags: u32 = if hdr && blend {
             2
         } else if hdr {
             1
         } else {
             0
         };
-        let (reduction, curve) = if let Layer::Corrected(strength, curve) = layer {
-            if matches!(
-                viewed,
-                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
-            ) {
-                flags |= 4;
-            }
-            (strength, curve)
-        } else {
-            (0.0, 0u8)
-        };
-        let constants = [
-            crate::hdr::paper_white().to_bits(),
-            flags,
-            reduction.to_bits(),
-            u32::from(curve),
-            crate::tonemap::peak().to_bits(),
-        ];
-        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
-        list.OMSetRenderTargets(1, Some(&target), false, None);
-        list.RSSetViewports(&[D3D12_VIEWPORT {
+        let window_viewport = aspect_viewport(size);
+        let mut vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
             Width: size[0] as f32,
             Height: size[1] as f32,
             MinDepth: 0.0,
             MaxDepth: 1.0,
-        }]);
-        list.RSSetScissorRects(&[RECT {
-            left: 0,
-            top: 0,
-            right: size[0] as i32,
-            bottom: size[1] as i32,
-        }]);
-        list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(
-            4,
-        ));
+        });
+        let mut bar_u_scale = 0.0f32;
+        if maps_interface(blend, crate::hud_layout::active(), larp_core::NATIVE_OUTPUT.get().copied(), size) {
+            let source = plane.GetDesc();
+            let source = [source.Width, u64::from(source.Height)];
+            bar_u_scale = interface_u_scale(size, source);
+            vp = interface_viewport(vp, size, source);
+        }
+        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, bar_u_scale.to_bits()];
+        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
+        if !blend && window_viewport.is_some() {
+            list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
+        }
+        list.OMSetRenderTargets(1, Some(&target), false, None);
+        list.RSSetViewports(&[vp]);
+        list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 }]);
+        list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
         list.DrawInstanced(3, 1, 0, 0);
     }
+    true
 }
 
-#[cfg(all(test, windows))]
-#[test]
-fn color_filter_and_overlay_shader_compiles() {
-    use windows::core::s;
-    crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).unwrap();
-    crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).unwrap();
-    crate::host::compile(SOURCE, s!("correct_scene"), s!("ps_5_1")).unwrap();
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[cfg(all(test, windows))]
-mod tests;
+    fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5)
+    }
+
+    #[test]
+    fn the_interface_area_of_a_native_output() {
+        let centred = (3840, 2160);
+        assert!(near(interface_area_for([5120, 1440], (5120, 1440), centred, false), [0.25, 0.0, 0.5, 1.0]));
+        assert!(near(
+            interface_area_for([3440, 1440], (3440, 1440), centred, false),
+            [440.0 / 3440.0, 0.0, 2560.0 / 3440.0, 1.0]
+        ));
+        assert!(near(interface_area_for([5120, 1440], (5120, 1440), (7680, 2160), false), [0.0, 0.0, 1.0, 1.0]));
+        assert!(near(interface_area_for([3440, 1440], (3440, 1440), (5160, 2160), false), [0.0, 0.0, 1.0, 1.0]));
+        assert!(near(interface_area_for([1920, 1200], (1920, 1200), centred, false), [0.0, 0.05, 1.0, 0.9]));
+        assert!(near(interface_area_for([2560, 1440], (2560, 1440), centred, false), [0.0, 0.0, 1.0, 1.0]));
+        assert!(near(
+            interface_area_for([3840, 1600], (3840, 1600), centred, false),
+            [0.5 - 0.5 / 1.35, 0.0, 1.0 / 1.35, 1.0]
+        ));
+        assert!(near(interface_area_for([3840, 1600], (3840, 1600), (5184, 2160), false), [0.0, 0.0, 1.0, 1.0]));
+        assert!(near(interface_area_for([5120, 1440], (3440, 1440), centred, false), [0.25, 0.0, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn the_picture_area_leaves_out_the_bars() {
+        let buf = (3840, 2160);
+        assert!(near(picture_area_for([5120, 1440], buf, false), [0.25, 0.0, 0.5, 1.0]));
+        assert!(near(picture_area_for([1920, 1200], buf, false), [0.0, 0.05, 1.0, 0.9]));
+        assert!(near(picture_area_for([5120, 1440], buf, true), [0.0, 0.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn interface_u_scale_widens_only_past_16_9() {
+        assert_eq!(interface_u_scale([5120, 1440], [3840, 2160]), 2.0);
+        assert!((interface_u_scale([3440, 1440], [3840, 2160]) - 3440.0 / 2560.0).abs() < 1e-6);
+        assert!((interface_u_scale([3840, 1600], [3840, 2160]) - 1.35).abs() < 1e-6);
+        assert_eq!(interface_u_scale([3840, 2160], [3840, 2160]), 0.0);
+        assert_eq!(interface_u_scale([2560, 1440], [3840, 2160]), 0.0);
+        assert_eq!(interface_u_scale([1920, 1200], [3840, 2160]), 0.0);
+        assert_eq!(interface_u_scale([2560, 1600], [3840, 2160]), 0.0);
+        assert_eq!(interface_u_scale([1280, 1024], [3840, 2160]), 0.0);
+        assert_eq!(interface_u_scale([5120, 1440], [5120, 1440]), 0.0);
+        assert_eq!(interface_u_scale([5120, 1440], [0, 0]), 0.0);
+        assert_eq!(interface_u_scale([0, 0], [3840, 2160]), 0.0);
+    }
+
+    #[test]
+    fn a_16_9_interface_is_letterboxed_on_a_taller_output_as_its_area_says() {
+        let stage = (3840, 2160);
+        let whole = |size: [u32; 2]| D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: size[0] as f32,
+            Height: size[1] as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let rect = |vp: D3D12_VIEWPORT| [vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height];
+        assert_eq!(rect(interface_viewport(whole([1920, 1200]), [1920, 1200], [3840, 2160])), [0.0, 60.0, 1920.0, 1080.0]);
+        assert_eq!(rect(interface_viewport(whole([2560, 1600]), [2560, 1600], [3840, 2160])), [0.0, 80.0, 2560.0, 1440.0]);
+        for (client, output) in [
+            ([1920, 1200], (1920, 1200)),
+            ([2560, 1600], (2560, 1600)),
+            ([1280, 1024], (1280, 1024)),
+            ([2560, 1440], (1920, 1200)),
+            ([3440, 1440], (2560, 1600)),
+        ] {
+            let size = [output.0, output.1];
+            let shown = aspect_viewport_for(size, client).unwrap_or(whole(size));
+            let [x, y, w, h] = rect(interface_viewport(shown, size, [3840, 2160]));
+            let (bw, bh) = (size[0] as f32, size[1] as f32);
+            assert!(
+                near([x / bw, y / bh, w / bw, h / bh], interface_area_for(client, output, stage, false)),
+                "{client:?} showing {output:?}"
+            );
+        }
+        for size in [[3840, 2160], [2560, 1440], [3440, 1440], [5120, 1440], [3840, 1600]] {
+            assert_eq!(rect(interface_viewport(whole(size), size, [3840, 2160])), rect(whole(size)), "{size:?}");
+        }
+        for plane in [[1920, 1200], [5160, 2160], [0, 0]] {
+            assert_eq!(rect(interface_viewport(whole([1920, 1200]), [1920, 1200], plane)), rect(whole([1920, 1200])));
+        }
+    }
+
+    #[test]
+    fn maps_interface_only_for_the_blended_plane_at_the_native_output() {
+        let native = Some((5120, 1440));
+        assert!(maps_interface(true, false, native, [5120, 1440]));
+        assert!(maps_interface(true, false, Some((3840, 1600)), [3840, 1600]));
+        assert!(!maps_interface(false, false, native, [5120, 1440]));
+        assert!(!maps_interface(true, true, native, [5120, 1440]));
+        assert!(!maps_interface(true, false, None, [5120, 1440]));
+        assert!(!maps_interface(true, false, native, [3440, 1440]));
+    }
+
+    #[test]
+    fn the_plane_pass_shaders_compile_with_the_side_bar_mapping() {
+        use windows::core::s;
+        assert!(SOURCE.contains("bar_u_scale"));
+        assert!(!crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).unwrap().is_empty());
+        assert!(!crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn aspect_viewport_matches_16_9_and_letterboxes_16_10_and_21_9() {
+        assert!(aspect_viewport_for([3840, 2160], [1920, 1080]).is_none());
+        assert!(aspect_viewport_for([3840, 2160], [2560, 1440]).is_none());
+        // 1920x1200 (16:10): letterboxed vertically so displayed image is 1920x1080
+        let vp = aspect_viewport_for([3840, 2160], [1920, 1200]).unwrap();
+        assert_eq!(vp.TopLeftX, 0.0);
+        assert!((vp.Height - 1944.0).abs() < 0.5);
+        assert!((vp.TopLeftY - 108.0).abs() < 0.5);
+        // 3440x1440 (21:9): pillarboxed horizontally so displayed image is 2560x1440
+        let uw = aspect_viewport_for([3840, 2160], [3440, 1440]).unwrap();
+        assert_eq!(uw.TopLeftY, 0.0);
+        assert!((uw.Width - 2857.67).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_16_9_buffer_on_a_32_9_client_is_pillarboxed_to_its_own_aspect() {
+        let vp = aspect_viewport_for([2560, 1440], [5120, 1440]).unwrap();
+        assert_eq!((vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height), (640.0, 0.0, 1280.0, 1440.0));
+        assert_eq!((vp.MinDepth, vp.MaxDepth), (0.0, 1.0));
+        assert!(near(picture_area_for([5120, 1440], (2560, 1440), false), [0.25, 0.0, 0.5, 1.0]));
+        assert!(near(picture_area_for([5120, 1440], (2560, 1440), true), [0.0, 0.0, 1.0, 1.0]));
+        assert!(near(interface_area_for([5120, 1440], (2560, 1440), (3840, 2160), false), [0.25, 0.0, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn a_native_ultrawide_buffer_needs_no_bars() {
+        assert!(aspect_viewport_for([5120, 1440], [5120, 1440]).is_none());
+        assert!(aspect_viewport_for([3440, 1440], [3440, 1440]).is_none());
+        assert!(near(picture_area_for([5120, 1440], (5120, 1440), false), [0.0, 0.0, 1.0, 1.0]));
+        assert!(near(picture_area_for([3440, 1440], (3440, 1440), false), [0.0, 0.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn a_16_9_buffer_on_a_21_9_client_is_pillarboxed() {
+        let vp = aspect_viewport_for([2560, 1440], [3440, 1440]).unwrap();
+        assert_eq!(vp.TopLeftY, 0.0);
+        assert_eq!(vp.Height, 1440.0);
+        let width = 2560.0 * (2560.0 / 1440.0) / (3440.0 / 1440.0);
+        assert!((vp.Width - width).abs() < 0.5);
+        assert!((vp.TopLeftX - (2560.0 - width) * 0.5).abs() < 0.5);
+    }
+}

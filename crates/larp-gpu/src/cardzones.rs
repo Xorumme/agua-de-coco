@@ -65,6 +65,8 @@
 //! start (`d3d12_command_list_EndQuery`). A stretch runs to the
 //! next mark, so it holds what the title recorded after the work it is
 //! named for (clears, copies, barriers) and the layer's own work there.
+//! The layer's upscaler is the exception: a mark behind it
+//! ([`AFTER_UPSCALER`]) ends its stretch where its work ends.
 //! Marks a full list could not take are counted ([`FULL`]): their work is
 //! in the stretch of the list's last mark. With the sums on, the time
 //! between the end of one list and the start of the next on a queue goes
@@ -102,29 +104,35 @@ use windows::core::Interface;
 /// its first draw or dispatch there (clears, copies, barriers).
 pub(crate) const START: &str = "list start, before a draw or dispatch";
 
-/// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`
-/// set and not 0).
-#[inline(always)]
-pub(crate) fn times() -> bool {
-    static CARDZONES_STATE: AtomicU8 = AtomicU8::new(0);
-    static ON: OnceLock<bool> = OnceLock::new();
-    match CARDZONES_STATE.load(Ordering::Relaxed) {
-        0 => times_init(&CARDZONES_STATE, &ON),
-        state => state == 2,
-    }
-}
+/// The mark behind the layer's answer to the title's upscaler dispatch
+/// ([`own`]; `crate::dlss`, `crate::fsr`): what the title records from
+/// there to its next draw or dispatch (copies, clears, barriers), which
+/// the stretches of the upscaler and of the layer's work with it would
+/// hold otherwise.
+pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler dispatch";
+
+/// Cached `LARP_CARD_TIMES` state: `0` = uninitialized, `1` = off, `2` = on.
+static TIMES_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 #[cold]
 #[inline(never)]
-fn times_init(state: &AtomicU8, on: &OnceLock<bool>) -> bool {
-    *on.get_or_init(|| {
-        let enabled = std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0");
-        // No dependent data: this byte is the entire answer.
-        if crate::pipeline::hot_flags_cache() {
-            state.store(1 + u8::from(enabled), Ordering::Relaxed);
-        }
-        enabled
-    })
+fn init_times() -> bool {
+    let on = std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0");
+    TIMES_STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    on
+}
+
+/// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`
+/// set and not 0). Inlined as a single `Relaxed` byte load so disabled-stats
+/// callers (`tablefill::add`, `descriptor::stage::ways::add`) avoid 700M+
+/// out-of-line `OnceLock` calls per minute.
+#[inline(always)]
+pub(crate) fn times() -> bool {
+    match TIMES_STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => init_times(),
+    }
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -141,8 +149,8 @@ pub(crate) fn draws_by_pipeline() -> bool {
 
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
-fn limit(timed: bool) -> usize {
-    if timed { 4095 } else { 255 }
+fn limit() -> usize {
+    if times() { 4095 } else { 255 }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -278,15 +286,15 @@ fn stamps(count: u32) -> Option<Stamps> {
 /// phase of the title's.
 #[inline(always)]
 pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>) {
-    let timed = times();
-    if !larp_tracy::ON && !timed {
+    if !on() {
         return;
     }
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
-    if list.zones.key.load(Ordering::Relaxed) != key {
-        list.flush_pending_barriers();
-        marked(&list.list, &list.zones, key, scope, name(), timed);
+    if list.zones.key.load(Ordering::Relaxed) != key
+        && marked(list.list(), &list.zones, key, scope, name())
+    {
+        list.note_recorded_stamps();
     }
 }
 
@@ -303,31 +311,31 @@ fn marked(
     key: u64,
     scope: Option<&'static str>,
     name: Cow<'static, str>,
-    timed: bool,
-) {
-    let limit = limit(timed);
+) -> bool {
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
-        m.on = timed || larp_tracy::connected();
+        m.on = times() || larp_tracy::connected();
         if m.on && m.stamps.is_none() {
-            m.stamps = stamps(limit as u32 + 2);
+            m.stamps = stamps(limit() as u32 + 2);
             m.on = m.stamps.is_some();
         }
     }
     if !m.on {
-        return;
+        return false;
     }
-    if m.marks.len() == limit {
+    if m.marks.len() == limit() {
         FULL.fetch_add(1, Ordering::Relaxed);
-        return;
+        return false;
     }
     let at = m.marks.len() as u32;
-    if let Some(stamps) = &m.stamps {
+    let stamped = m.stamps.as_ref().is_some_and(|stamps| {
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
-    }
+        true
+    });
     m.marks.push(Mark { scope, name });
+    stamped
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -336,7 +344,7 @@ pub(crate) fn close(list: &HostList) {
     if !on() {
         return;
     }
-    close_on(&list.list, &list.zones);
+    close_on(list.list(), &list.zones);
 }
 
 /// [`close`] of `list`, whose marks are `zones`.
@@ -388,9 +396,6 @@ pub(crate) struct Layer {
     /// Sent to the graphics queue at once, ahead of its submission's
     /// lists; else among them, on the submission's queue.
     ahead: bool,
-    /// Coalesced onto the front of the submission's `ExecuteCommandLists`
-    /// batch (before title list 0's own sync/prelude lists).
-    prepended: bool,
     /// Among them: before the submission's title list of this place in
     /// the order they run (their number: behind all of them). Set by
     /// [`layers_before`].
@@ -410,6 +415,38 @@ thread_local! {
 /// Layers whose runs were read, or will not be: their timestamps are
 /// used again by the next [`layer`].
 static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
+const MAX_SPARE_LAYERS: usize = 64;
+
+fn extend_capped<T>(pool: &mut Vec<T>, mut items: Vec<T>, cap: usize) -> Vec<T> {
+    let room = cap.saturating_sub(pool.len());
+    let take = room.min(items.len());
+    pool.extend(items.drain(..take));
+    items
+}
+
+fn return_spare_layer(layer: Layer) {
+    let overflow = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        if spare.len() < MAX_SPARE_LAYERS {
+            spare.push(layer);
+            None
+        } else {
+            Some(layer)
+        }
+    };
+    drop(overflow);
+}
+
+fn return_spare_layers(layers: Vec<Layer>) {
+    if layers.is_empty() {
+        return;
+    }
+    let overflow = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        extend_capped(&mut spare, layers, MAX_SPARE_LAYERS)
+    };
+    drop(overflow);
+}
 
 /// At the start of `list`, a list of the layer's own, open and recorded
 /// while a submission is prepared on this thread (or, the present's copy,
@@ -417,8 +454,7 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// goes to the graphics queue at once, ahead of the submission's lists;
 /// else it runs among them. [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
-    let timed = times();
-    if !timed && !(larp_tracy::ON && larp_tracy::connected()) {
+    if !on() || !(times() || larp_tracy::connected()) {
         return;
     }
     let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
@@ -431,14 +467,13 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
             };
             let zones = OnList::default();
             zones.marks().stamps = Some(stamps);
-            Layer { list: 0, zones, queue: 0, ahead: false, prepended: false, at: None, sent: Sending::default() }
+            Layer { list: 0, zones, queue: 0, ahead: false, at: None, sent: Sending::default() }
         }
     };
     layer.zones.reset();
-    (layer.list, layer.queue, layer.ahead, layer.prepended, layer.at) =
-        (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, false, None);
+    (layer.list, layer.queue, layer.ahead, layer.at) = (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, None);
     layer.sent = Sending::default();
-    marked(list, &layer.zones, name.as_ptr() as u64 | 1, None, Cow::Borrowed(name), timed);
+    marked(list, &layer.zones, name.as_ptr() as u64 | 1, None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));
 }
 
@@ -461,6 +496,21 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
             }
         }
     });
+}
+
+pub(crate) fn layer_unsent(list: &ID3D12GraphicsCommandList) {
+    if !on() {
+        return;
+    }
+    let at = list.as_raw() as usize;
+    let unsent = LAYERS.with(|layers| {
+        let mut layers = layers.borrow_mut();
+        let found = layers.iter().rposition(|x| x.list == at);
+        found.map(|i| layers.remove(i))
+    });
+    if let Some(layer) = unsent {
+        return_spare_layer(layer);
+    }
 }
 
 /// A wait a host queue was told to make before it runs what is sent to it
@@ -560,46 +610,19 @@ pub(crate) fn layers_before(run: usize, queue: usize) {
     });
 }
 
-/// Places `list` (recorded with `ahead = false`) onto the front of the
-/// submission's batch, ahead of title list 0 and its sync/prelude lists.
-pub(crate) fn layer_prepend(list: &ID3D12GraphicsCommandList, queue: usize) {
-    if !on() {
-        return;
-    }
-    let at = list.as_raw() as usize;
-    LAYERS.with(|layers| {
-        if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at && !x.ahead) {
-            (layer.at, layer.queue, layer.prepended) = (Some(0), queue, true);
-        }
-    });
-}
-
-/// Upgrades any currently prepended layers to an immediate ahead-of-submission
-/// batch (used when coalesced sends must flush ahead of `card_before`).
-pub(crate) fn layers_flush_prepended(host: &crate::host::Host, queue: usize) {
-    if !on() {
-        return;
-    }
-    let sent = if times() { Sending::now(host, queue) } else { Sending::default() };
-    LAYERS.with(|layers| {
-        for layer in layers.borrow_mut().iter_mut().filter(|x| x.prepended) {
-            (layer.ahead, layer.prepended, layer.at, layer.queue, layer.sent) = (true, false, None, queue, sent);
-        }
-    });
-}
-
 /// At the end of a submission's preparing on host queue `queue`, with
 /// `runs` title lists: the lists of the layer's own it recorded, those not
 /// placed yet behind every title list, in the order the queues run them
 /// (the sends ahead first). For its flight, which lands them
 /// ([`layers_landed`]).
+#[inline(never)]
 pub(crate) fn layers_sent(runs: usize, queue: usize) -> Vec<Layer> {
     if !on() {
         return Vec::new();
     }
     layers_before(runs, queue);
     let mut layers = LAYERS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    layers.sort_by_key(|l| (l.at.unwrap_or(0), if l.ahead { 0u8 } else if l.prepended { 1 } else { 2 }));
+    layers.sort_by_key(|l| (l.at.unwrap_or(0), !l.ahead));
     layers
 }
 
@@ -612,7 +635,7 @@ pub(crate) fn layers_unread() {
     }
     SENT.take();
     let layers = LAYERS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    SPARE.lock().unwrap_or_else(|e| e.into_inner()).extend(layers);
+    return_spare_layers(layers);
 }
 
 /// As a flight lands, before its title list of place `run` in the order
@@ -628,7 +651,7 @@ pub(crate) fn layers_landed(layers: &mut Vec<Layer>, run: usize, sent: Sending) 
     for layer in &done {
         landed_on(layer.queue, &layer.zones, if layer.ahead { layer.sent } else { sent });
     }
-    SPARE.lock().unwrap_or_else(|e| e.into_inner()).extend(done);
+    return_spare_layers(done);
 }
 
 /// A host queue's row in the profiler, and when the profiler was last told
@@ -882,6 +905,8 @@ fn between(queue: usize, late: u64) -> Gaps {
 /// was the queue's and not begun followed); then the draws
 /// summed over all pipelines by the program of their last stage, the
 /// heaviest thirty.
+#[cold]
+#[inline(never)]
 pub(crate) fn report() {
     if !times() {
         return;
@@ -907,10 +932,6 @@ pub(crate) fn report() {
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
         let tag = ["", " (compute queue)"][queue];
         for (name, s) in &sums {
-            #[cfg(feature = "replay")]
-            if matches!(name.as_str(), "aa-A" | "aa-B" | "ab-A" | "ab-B") {
-                tracing::info!(arm = name.as_str(), queue, hz, ticks = s.ticks, samples = s.stretches, "live RCAS dispatch timing");
-            }
             if let Some(programs) = name.strip_prefix(DRAWS) {
                 let last = programs.rsplit(" + ").next().unwrap_or(programs);
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
@@ -997,35 +1018,28 @@ pub(crate) fn report() {
 /// [`report`] finds the draws by it).
 const DRAWS: &str = "draws: ";
 
-/// Build a single permanent label per pipeline. Look up borrowed hashes
-/// and append directly, without a temporary vector or per-stage strings.
+/// What a pipeline's work goes under: its programs, each by [`program`]
+/// and joined by " + ". Made once per pipeline and kept.
 pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, str> {
     Cow::Borrowed(p.card_name.get_or_init(|| {
-        if p.stages.is_empty() {
-            return if p.compute { "dispatches" } else { "draws" };
-        }
-        let names = program_names();
-        let timed = times();
-        let mut text = String::with_capacity(DRAWS.len() + 32 * p.stages.len());
-        if !p.compute {
-            text.push_str(DRAWS);
-        }
-        for (i, s) in p.stages.iter().enumerate() {
-            if i != 0 {
-                text.push_str(" + ");
-            }
-            append_program(&mut text, names, s.shader.stage, &s.shader.hash, timed);
-        }
+        let programs: Vec<Cow<'static, str>> = p.stages.iter().map(|s| program(s.shader.stage, &s.shader.hash)).collect();
+        let text = match (p.compute, programs.is_empty()) {
+            (true, true) => "dispatches".to_owned(),
+            (true, false) => programs.join(" + "),
+            (false, true) => "draws".to_owned(),
+            (false, false) => format!("{DRAWS}{}", programs.join(" + ")),
+        };
         Box::leak(text.into_boxed_str())
     }))
 }
 
-type ProgramNames = std::collections::HashMap<String, String>;
-
-/// Read hash<TAB>name pairs once, keeping the last nonempty name for each hash.
-fn program_names() -> &'static ProgramNames {
-    static NAMES: OnceLock<ProgramNames> = OnceLock::new();
-    NAMES.get_or_init(|| {
+/// A program's name in a mark: the name the names file gives its hash
+/// (`LARP_SHADER_NAMES`: a file of lines `hash<TAB>name`, read once),
+/// else its stage and hash. With the sums on, the stage and hash follow a
+/// name: the sums are read to find a program by.
+pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
+    static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
         let text = std::env::var_os("LARP_SHADER_NAMES").and_then(|path| std::fs::read_to_string(path).ok());
         text.iter()
             .flat_map(|t| t.lines())
@@ -1035,50 +1049,56 @@ fn program_names() -> &'static ProgramNames {
                 (!name.is_empty()).then(|| (hash.to_owned(), name.to_owned()))
             })
             .collect()
-    })
-}
-
-/// With timing enabled the sums need the stage and hash even for a named program.
-fn append_program(text: &mut String, names: &ProgramNames, stage: &str, hash: &str, timed: bool) {
-    use std::fmt::Write;
+    });
     match names.get(hash) {
-        Some(name) if timed => write!(text, "{name} [{stage} {hash}]").unwrap(),
-        Some(name) => text.push_str(name),
-        None => write!(text, "{stage} {hash}").unwrap(),
+        Some(name) if times() => Cow::Owned(format!("{name} [{stage} {hash}]")),
+        Some(name) => Cow::Owned(name.clone()),
+        None => Cow::Owned(format!("{stage} {hash}")),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod spare_cap_tests {
+    use super::{MAX_SPARE_LAYERS, extend_capped};
 
     #[test]
-    fn times_matches_the_once_lock_with_or_without_the_cache() {
-        let expected = std::env::var("LARP_CARD_TIMES").is_ok_and(|s| !s.is_empty() && s != "0");
-        let state = AtomicU8::new(0);
-        let on = OnceLock::new();
-        assert_eq!(times_init(&state, &on), expected);
-        let byte = if crate::pipeline::hot_flags_cache() { 1 + u8::from(expected) } else { 0 };
-        assert_eq!(state.load(Ordering::Relaxed), byte);
-        assert_eq!(times(), expected);
-        assert_eq!(draws_by_pipeline(), expected);
+    fn spare_layers_pool_caps_and_returns_overflow_for_unlocked_drop() {
+        let mut pool: Vec<usize> = (0..MAX_SPARE_LAYERS - 2).collect();
+        let overflow = extend_capped(&mut pool, vec![100, 101, 102, 103], MAX_SPARE_LAYERS);
+        assert_eq!(pool.len(), MAX_SPARE_LAYERS);
+        assert_eq!(pool[MAX_SPARE_LAYERS - 2..], [100, 101]);
+        assert_eq!(overflow, vec![102, 103]);
     }
+}
 
+#[cfg(test)]
+mod name_tests {
+    use super::{AFTER_UPSCALER, START};
+    use crate::ffx::Library;
+
+    /// The card's time is summed by a mark's name: two kinds of work under
+    /// one name are one row, and a name changed changes the rows a report
+    /// is read by.
     #[test]
-    fn program_lookup_preserves_names_and_reuses_the_output_buffer() {
-        let names = ProgramNames::from([("abcd".into(), "sky".into())]);
-        let mut text = String::with_capacity(64);
-        let buffer = text.as_ptr();
-        for (hash, timed, expected) in [
-            ("abcd", false, "sky"),
-            ("abcd", true, "sky [pixel abcd]"),
-            ("ef01", false, "pixel ef01"),
-            ("ef01", true, "pixel ef01"),
-        ] {
-            text.clear();
-            append_program(&mut text, &names, "pixel", hash, timed);
-            assert_eq!(text, expected);
-            assert_eq!(text.as_ptr(), buffer);
-        }
+    fn the_upscalers_and_the_work_around_them_have_card_names_of_their_own() {
+        let names = [
+            START,
+            crate::dlss::CARD_UPSCALING,
+            crate::fsr::card_name(Library::Amd),
+            crate::fsr::card_name(Library::Ditto),
+            crate::dlssfg::CARD_INPUTS,
+            AFTER_UPSCALER,
+            crate::hudless::CARD_COPY,
+        ];
+        let wanted = [
+            "list start, before a draw or dispatch",
+            "layer: DLSS upscaling",
+            "layer: FSR upscaling",
+            "layer: DittoSR upscaling",
+            "layer: frame generation's copies of depth and motion vectors",
+            "the title's work behind its upscaler dispatch",
+            "layer: frame generation's copy of the colour without the interface",
+        ];
+        assert_eq!(names, wanted);
     }
 }

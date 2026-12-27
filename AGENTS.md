@@ -1,32 +1,33 @@
-# Working on VODKA
+# AGENTS.md — Contributor & AI Agent Rules for `larp`
 
-Make the problem reproducible and keep the change easy to review. For a local checkout, read `AGENTS.local.md` if present. Keep its contents private. Claude reads this same guide through CLAUDE.md.
+Keep work focused, verified, and lightweight. Automated tools and contributors must follow these rules before creating issues, opening PRs, or posting reviews.
 
-## Start with the goal
+## 1. Hard Invariants (Never Violate)
+- **PR #376 PSO blob scoping (`crates/larp-gpu/src/pipeline/blobs.rs`):** Never weaken native Windows per-adapter / per-driver / per-PIX scoping. `legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass.
+- **Platform gating (`CONTRIBUTING.md` Rule 2):** AMD-only and Linux/Wine-only workarounds must be gated behind `is_amd()` / `on_wine()` or target `amd-test` / `linux-test` — never break Windows NVIDIA `main`.
+- **No binaries or copyrighted assets:** Never commit `.exe`, `.dll`, `.pdb`, `.zip`, game dumps, proprietary SDKs, or trademarked game titles.
+- **Pure LF on `linux/*`:** Every `linux/*.sh` and `linux/*.env` file must be pure LF (`0` CR bytes) and pass `bash -n`.
+- **Valid `locales/*.json`:** Every locale file must parse as valid UTF-8 JSON (checked in Hygiene CI).
+- **Unfused RDNA2 shader math:** Lower unfused `v_mac` and `v_mad` to separate `Mul` and `Add` operations. Never emit or fuse them into DXIL `FMad`.
+- **Shader cache & milestones:**
+  - `Cache: NONE` (does not touch `crates/larp-shader/`, `shaders/`, `crates/larp-gpu/src/shader_cache.rs`, or blob keys) -> target the active `Cache: NONE` milestone.
+  - `Cache: PARTIAL` / `Cache: FULL` (touches `crates/larp-shader/`, `shaders/`, or `crates/larp-gpu/src/shader_cache.rs`) -> batch into the active `Cache: FULL` milestone. Any new `crates/larp-shader/src/` module outside `emit/by_hash/*.rs` and `emit/sites/table.rs` must be registered in `larp_shader::sources()` (`crates/larp-shader/src/lib.rs`) so stale translations are never silently reused.
 
-- Confirm the checkout, branch, local edits and requested outcome. Preserve existing changes and human authorship. Stop work on a paused goal. A status question alone does not change the goal.
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before proposing a PR. Follow the [architecture map](docs/development/architecture.md) to the producer and every affected consumer. Prefer the smallest fix that covers the actual failure.
-- Delegate independent implementation and verification in parallel when useful and allowed. Give each worker a distinct scope, checkout, constraints and concrete acceptance checks. The coordinator owns integration, decisions and final proof. Keep one owner for hardware, deployment and timing measurements.
-- For a risky change, request a focused independent review. Resolve findings against the code and evidence. Stop on nits. Recheck only changed behavior and open findings. Three rounds normally suffice. Escalate a remaining blocker with its reproduction.
-- Use [project skills](docs/development/agents.md) for recurring tasks. A skill name grants no extra permissions. Respect the user's scope for commits, remote actions, publishing and installs. Default to a human merge.
+## 2. Issues & Bug Reports (NEVER Create Duplicates)
+- **Mandatory search before filing:** Before running `gh issue create` (or opening a new issue), **always search** open and recently closed issues (`gh issue list --state all --search "<keywords>"`).
+- **Append to existing issues instead of opening a new one:** If a matching open issue already exists (same crash code, same GPU/driver symptom, or same feature), **post your hardware, build commit, and logs as a comment (`gh issue comment`) on that existing issue** — do NOT open a duplicate.
+- **Required fields for bug reports:** Exact LARP version/commit, GPU + driver, OS/Proton, profile (`series-s` / `series-x`), env vars/mods, and `bin\larp.exe zip-logs` (plus `LARP_D3D12_DRED=1` for `0x887A0005` / `0x887A0006` GPU hangs).
+- **Stay strictly on-topic:** No speculative threads, off-topic chat, or logless one-liners.
 
-## Protect users and prove the change
+## 3. Opening Pull Requests
+- **Check existing PRs first:** Search open PRs (`gh pr list --search "<keywords>"`) before opening a competing PR; contribute to or reference existing work where possible.
+- **One focused change per PR:** No unrelated refactors, formatting sweeps, or mega-PR bundles.
+- **Before / After evidence required for `perf`, `shader`, and `gpu` PRs:** Include measured numbers (`larp translate --jobs 8 <path>` wall time — note `translate` requires an explicit `<path>`, with no `LARP_GAME_DIR` fallback — DXIL byte delta, FPS / frame-time p99, or VRAM/RAM delta). For `larp-shader/`, confirm both **wave32 (NVIDIA)** and **wave64 (AMD)** impact. For `larp-gpu/` / RT, check D3D12/Vulkan spec validity (Debug Layer / validation / DRED).
+- **Regression test required (code/bugfix PRs):** Add a unit test covering the fixed edge case or invariant (not required for pure `docs/`, `locales/*.json`, or `linux/*.sh` PRs).
+- **Honest verification:** Only check build/test/hardware boxes you actually ran.
 
-- Keep personal settings, game files, private reports, dumps, saves and caches out of commits and packages. Use isolated fixtures. Never replace a running installation or interrupt a player's session.
-- Check relevant paths in the launcher, command line, F10, configuration, localization and runtime. For graphics, compare online and offline preparation, driver behavior and fallbacks on NVIDIA RTX and AMD RX 6000+ with at least 8 GB VRAM. For input, verify both the displayed prompt and the emitted action.
-- Run [focused checks](docs/development/testing.md). Report the observed result, untested hardware and any limitations. Keep regression tests for realistic or consequential failures. A build alone cannot establish gameplay behavior.
-- Pair performance measurements with separate [visual checks](docs/development/performance.md). Keep scored runs capture-free, inspect matched reference, unchanged control and candidate frames, and inspect separate motion clips. Missing rendering, mismatched scenes or unexplained regressions disqualify a win. Require both credible speed and visual evidence before changing defaults.
-- For [performance](docs/development/performance.md), compare like-for-like runs, include tails and document confounders. For shader or release work state [cache impact](docs/development/shader-cache.md). Use one normal warm-up for local playtests. Verify a separate warm restart for release.
-- Use "the game" or "the title" in public prose. Do not expose local paths, private reports or unpublished build details.
-
-## Command map
-
-```text
-python -I -B scripts/virage/compare-virage-runs.py A B --review review.json --json-out comparison.json
-.\scripts\release-check.ps1 -Dist dist -Evidence release-input.json -JsonOut release.json
-.\scripts\stage-playtest.ps1 -Package dist\vodka-win64.zip -JsonOut playtest.json
-```
-
-## Pull requests
-
-Follow the [PR template](.github/pull_request_template.md). Lead with the problem and provide verification. Credit upstream contributors and link the original work. End every PR with **AI Disclosure**. Name each model and harness that implemented the change, including code-writing delegates. Use reported execution metadata. Separate reviewers and omit a model used only to write the description from implementation credit. Never guess a model. State explicitly when no AI was used.
+## 4. Reviewing Pull Requests (Humans & Review Agents)
+- **Always read all existing reviews and comments first** so you never repeat already-raised points or miss fixes pushed in later commits.
+- **Verify against the exact PR head SHA** and real source lines — never guess line numbers or spec rules.
+- **Be concrete and concise:** Cite `file:line`, explain the exact bug/spec rule, and use `COMMENT` (not `APPROVE`) if runtime/hardware checks are still needed.
+- **Fork CI safety:** Never click "Approve and run" on a first-time fork PR modifying `.github/workflows/`, `**/build.rs`, or `**/Cargo.toml` without inspecting those changes first.
