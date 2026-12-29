@@ -8,6 +8,8 @@
 
 O **Agua de Coco** é um port de GTA VI para Windows, feito para jogar em 4K HDR com ray tracing em placas NVIDIA RTX. Ele roda a versão de Xbox Series que você já tem, com launcher, menu e conquistas em português.
 
+Fiz este port para otimizar o jogo no meu próprio PC, com RTX 5080 e Ryzen 7 7800X3D. Publiquei aqui para que quem tem um [setup parecido](#como-testamos) também possa usar.
+
 <div align="center">
 <img src="docs/imagens/launcher.png" alt="Tela inicial do launcher: fim de tarde no Rio de Janeiro, botão Jogar, ajustes de imagem e conquistas" width="820">
 </div>
