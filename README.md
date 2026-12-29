@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/imagens/capa.png" alt="Agua de Coco: GTA VI no PC, com a imagem em primeiro lugar" width="100%">
+<img src="docs/imagens/capa.png" alt="Agua de Coco" width="100%">
 
 **[Baixar](https://github.com/Xorumme/agua-de-coco/releases/latest)** · [Primeiro gole](#primeiro-gole) · [Bandeiras de hoje](#bandeiras-de-hoje) · [Como a gente testa](#como-a-gente-testa) · [Notas da versão](PATCH-NOTES.md)
 
