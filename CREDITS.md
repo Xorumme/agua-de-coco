@@ -1,3 +1,11 @@
+# Créditos
+
+O **Agua de Coco 0.2.0** usa o motor do [Larp More Better](https://github.com/larp-more-better/larp-more-better) 0.9.1, com os nossos ajustes, e um launcher feito a partir do Vodka 0.9.2. Os dois vêm do larp.
+
+Quem ajudou em cada conserto está nos [créditos da 0.2.0](PATCH-NOTES.md#créditos-da-020). Abaixo, sem alterações, está a lista original do Larp More Better, em inglês.
+
+---
+
 # Credits and Build Lineage
 
 ## Upstream foundation

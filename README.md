@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/imagens/capa.svg" alt="Agua de Coco: GTA VI no PC, com a imagem em primeiro lugar" width="100%">
+<img src="docs/imagens/capa.png" alt="Agua de Coco: GTA VI no PC, com a imagem em primeiro lugar" width="100%">
 
-**[Baixar](https://github.com/Xorumme/agua-de-coco/releases)** · [Primeiro gole](#primeiro-gole) · [Bandeiras de hoje](#bandeiras-de-hoje) · [Como a gente testa](#como-a-gente-testa) · [Notas da versão](PATCH-NOTES.md)
+**[Baixar](https://github.com/Xorumme/agua-de-coco/releases/latest)** · [Primeiro gole](#primeiro-gole) · [Bandeiras de hoje](#bandeiras-de-hoje) · [Como a gente testa](#como-a-gente-testa) · [Notas da versão](PATCH-NOTES.md)
 
 </div>
 
@@ -67,7 +67,7 @@ Essas quatro linhas são do mesmo dia e dos mesmos percursos, com DLSS 5 em 100 
 
 ## Primeiro gole
 
-1. Baixe em [Releases](https://github.com/Xorumme/agua-de-coco/releases) e extraia em uma pasta própria. A **0.2.0** é a estável.
+1. Baixe a [versão mais recente](https://github.com/Xorumme/agua-de-coco/releases/latest) e extraia em uma pasta própria.
 2. Abra o launcher e mostre onde está o jogo. Ele baixa o que falta da NVIDIA.
 3. Espere a primeira abertura. Ela prepara o jogo e os shaders, e demora bem mais que as outras.
 4. Dentro do jogo, **F10** abre os ajustes e **F9** mostra o FPS.
