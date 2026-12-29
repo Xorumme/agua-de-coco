@@ -52,16 +52,18 @@ Cada teste responde a uma pergunta diferente. Estes são os números da série *
 
 ## Quanto rende
 
-RTX 5080, 4K com DLSS Qualidade, HDR e ray tracing. O segundo número é a média do 1 % de quadros mais lentos.
+As duas versões estáveis, lado a lado: 24 voltas em 29 de dezembro de 2026, 3 por caso para cada uma, alternadas. RTX 5080, 4K com DLSS Qualidade, HDR e ray tracing. O segundo número é a média do 1 % de quadros mais lentos.
 
-| Versão | Trajeto | Com DLSS 5 | Sem DLSS 5 |
-|---|---|---|---|
-| **0.1.0** | Cidade | 32,5 · 29,3 | 44,8 · 38,7 |
-| **0.2.0-rc.1** | Cidade | 32,4 · 28,9 | 44,4 · 37,9 |
-| **0.1.0** | Alta velocidade | 27,5 · 22,8 | 36,4 · 29,0 |
-| **0.2.0-rc.1** | Alta velocidade | 28,7 · 22,6 | 37,7 · 28,1 |
+| Trajeto | DLSS 5 | 0.1.0 | 0.2.0 | Média |
+|---|---|---|---|---|
+| **Cidade** | Ligado | 39,6 · 34,5 | 42,6 · 36,8 | **+8 %** |
+| **Cidade** | Desligado | 57,8 · 48,3 | 57,8 · 47,3 | igual |
+| **Alta velocidade** | Ligado | 32,1 · 25,1 | 37,4 · 27,6 | **+16 %** |
+| **Alta velocidade** | Desligado | 44,9 · 33,3 | 46,7 · 32,6 | +4 % |
 
-Essas quatro linhas são do mesmo dia e dos mesmos percursos, com DLSS 5 em 100 %. Depois da rc.1, o DLSS 5 ganhou fila própria e subiu mais: de 29,1 para 31,1 no trecho pesado da rc.3. A 0.2.0 final não foi medida lado a lado com a 0.1.0. Todos os números estão nas [notas da versão](PATCH-NOTES.md#desempenho-da-020).
+O ganho aparece com DLSS 5: em alta velocidade, os quadros abaixo de 30 FPS caíram de 27 % para menos de 1 %. Sem ele, a média é igual ou um pouco melhor, mas os quadros mais lentos ficaram cerca de 2 % piores.
+
+As duas usaram os mesmos ajustes, os de fábrica da 0.2.0, com Ray Reconstruction e Frame Gen desligados. O DLSS 5 foi medido em 100 %, o caso mais pesado; ao ligar no jogo, ele começa em 50 %. Todos os números estão nas [notas da versão](PATCH-NOTES.md#desempenho-da-020).
 
 **Para onde vamos:** 30 FPS firmes com DLSS 5 e 60 sem ele. Depois, 60 com ele. São metas, não promessas.
 

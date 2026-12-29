@@ -72,16 +72,21 @@ O DLSS 5 e o Ray Reconstruction precisam de arquivos próprios da NVIDIA. O laun
 
 Tudo medido em **um só PC** (RTX 5080 e Ryzen 7 7800X3D), em 4K com DLSS Qualidade, HDR e ray tracing. Entre parênteses, o FPS do 1 % de quadros mais lentos. **Aqui o DLSS 5 está sempre em 100 %**, o caso mais pesado.
 
-**Contra a 0.1.0**, no mesmo dia e nos mesmos percursos, uma volta por caso. A 0.2.0 usada foi a primeira versão de teste (rc.1):
+**0.1.0 contra 0.2.0, as duas estáveis**, medidas em 29 de dezembro de 2026: 24 voltas, 3 por caso para cada versão, alternadas. As duas com os mesmos ajustes de imagem, os de fábrica da 0.2.0, com Ray Reconstruction e Frame Gen desligados:
 
-| Trajeto | DLSS 5 | 0.1.0 | 0.2.0-rc.1 |
-|---|---|---|---|
-| Cidade | Ligado | 32,5 (29,3) | 32,4 (28,9) |
-| Cidade | Desligado | 44,8 (38,7) | 44,4 (37,9) |
-| Alta velocidade | Ligado | 27,5 (22,8) | 28,7 (22,6) |
-| Alta velocidade | Desligado | 36,4 (29,0) | 37,7 (28,1) |
+| Trajeto | DLSS 5 | 0.1.0 | 0.2.0 | Média |
+|---|---|---|---|---|
+| Cidade | Ligado | 39,6 (34,5) | 42,6 (36,8) | +8 % |
+| Cidade | Desligado | 57,8 (48,3) | 57,8 (47,3) | igual |
+| Alta velocidade | Ligado | 32,1 (25,1) | 37,4 (27,6) | +16 % |
+| Alta velocidade | Desligado | 44,9 (33,3) | 46,7 (32,6) | +4 % |
 
-**O que veio depois da rc.1**, cada linha contra a versão anterior, com DLSS 5:
+- Em alta velocidade com DLSS 5, os quadros abaixo de 30 FPS caíram de 27 % para menos de 1 %.
+- Sem DLSS 5, o 1 % mais lento ficou cerca de 2 % abaixo do da 0.1.0.
+- O jogo usa de 2 a 2,7 GB a menos da memória do PC. Na memória da placa, a diferença vai de 0,4 GB a menos a 0,5 GB a mais.
+- Alta velocidade é a parte a 220 km/h do percurso rápido do VIrage, de dia e de noite.
+
+**O que veio depois da rc.1**, cada linha contra a versão anterior, com DLSS 5 e Ray Reconstruction:
 
 | Mudança | Trajeto | Antes | Depois |
 |---|---|---|---|
@@ -95,7 +100,7 @@ Tudo medido em **um só PC** (RTX 5080 e Ryzen 7 7800X3D), em 4K com DLSS Qualid
 - Dar memória própria a cada imagem de trabalho devolveu cerca de 0,7 FPS, em troca de 0,6 a 0,8 GB de memória da placa.
 - **Sessão longa** de 41 minutos (rc.4), com DLSS 5 e Frame Gen 2x: nenhuma queda, e a média foi de 29,4 para 29,0 quadros reais.
 
-**Leitura sincera:** a 0.2.0 final não foi medida lado a lado com a 0.1.0, e as tabelas acima não devem ser somadas. Sem DLSS 5, a diferença medida para a 0.1.0 é pequena. O ganho maior é com DLSS 5 ligado. Os 30 FPS com DLSS 5 em 100 % ainda não são constantes nos trechos pesados, e os 60 sem ele continuam sendo meta.
+**Leitura sincera:** o ganho sobre a 0.1.0 aparece com DLSS 5 ligado. Sem ele, a média é igual na cidade e um pouco melhor em alta velocidade, e os quadros mais lentos ficaram um pouco piores. Cada tabela tem ajustes e percursos próprios, então os números de uma não devem ser comparados nem somados com os da outra. Os 30 FPS com DLSS 5 em 100 % ainda não são constantes nos trechos pesados, e os 60 sem ele continuam sendo meta.
 
 ### Tudo o que mudou na 0.2.0
 
