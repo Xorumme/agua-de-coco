@@ -23,6 +23,8 @@ use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 
 use crate::{HleExport, HleModule, hle_export};
 
+mod opens;
+
 /// The host's own function: what the import would have been bound to.
 macro_rules! host {
     ($dll:literal, $name:literal: $ty:ty) => {{
@@ -38,7 +40,7 @@ macro_rules! host {
 pub(crate) use host;
 
 /// Mounted drives: upper-case letter and host root (UTF-16, no trailing
-/// separator except at a drive root, no NUL).
+/// separator, no NUL).
 static DRIVES: Mutex<Vec<(u16, Vec<u16>)>> = Mutex::new(Vec::new());
 
 fn drives() -> MutexGuard<'static, Vec<(u16, Vec<u16>)>> {
@@ -87,8 +89,7 @@ pub fn mount_at(letter: char, root: &Path) {
 fn root_wide(root: &Path) -> Vec<u16> {
     let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
     let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
-    let minimum = if wide.starts_with(&VERBATIM) { VERBATIM.len() + 3 } else { 3 };
-    while wide.len() > minimum && wide.last().is_some_and(|c| SEPARATORS.contains(c)) {
+    while wide.len() > 3 && wide.last().is_some_and(|c| SEPARATORS.contains(c)) {
         wide.pop();
     }
     wide
@@ -101,37 +102,43 @@ const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u1
 /// host's MAX_PATH limit (248 characters for a directory, 260 for a file).
 const LONG: usize = 248;
 
-/// Maximum NUL scan, in code units for wide paths or bytes for ANSI.
-const PATH_CAP: usize = 32_768;
+/// `root` and the title's `tail` as a `\\?\` path. That form turns off the
+/// host's own clean-up, so `/` becomes `\` and `.` and `..` are resolved
+/// here (`..` stops at the root).
+fn verbatim(root: &[u16], tail: &[u16]) -> Vec<u16> {
+    let backslash = u16::from(b'\\');
+    let mut out = if root.starts_with(&VERBATIM) {
+        root.to_vec()
+    } else if let Some(unc) = root.strip_prefix(&[backslash; 2][..]) {
+        let mut out = VERBATIM.to_vec();
+        out.extend("UNC\\".encode_utf16());
+        out.extend_from_slice(unc);
+        out
+    } else {
+        [&VERBATIM[..], root].concat()
+    };
+    while out.last() == Some(&backslash) {
+        out.pop();
+    }
+    push_tail(&mut out, tail);
+    out
+}
 
-/// Normalize only the virtual tail, never popping part of the mount root.
-/// Use the output itself as the component stack, including for short paths.
-/// Adapted from Selene0623, VODKA #4044 (GPL-3.0-or-later).
 fn push_tail(out: &mut Vec<u16>, tail: &[u16]) {
     let backslash = u16::from(b'\\');
     let dot = u16::from(b'.');
-    let root = out.len();
+    let mut parts: Vec<&[u16]> = Vec::new();
     for part in tail.split(|c| SEPARATORS.contains(c)) {
         match part {
             [] => {}
             [d] if *d == dot => {}
-            [d, e] if [*d, *e] == [dot; 2] => {
-                let keep = out[root..].iter().rposition(|&c| c == backslash).unwrap_or(0);
-                out.truncate(root + keep);
-            }
-            _ => {
-                if out.last() != Some(&backslash) {
-                    out.push(backslash);
-                }
-                out.extend_from_slice(part);
-            }
+            [d, e] if [*d, *e] == [dot; 2] => drop(parts.pop()),
+            _ => parts.push(part),
         }
     }
-    // Preserve directory syntax, including the existing bare drive mapping.
-    if (tail.is_empty() || tail.last().is_some_and(|c| SEPARATORS.contains(c)))
-        && out.last() != Some(&backslash)
-    {
+    for part in parts {
         out.push(backslash);
+        out.extend_from_slice(part);
     }
 }
 
@@ -152,28 +159,17 @@ pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
     let letter = u16::from(letter.to_ascii_uppercase());
     let drives = drives();
     let (_, root) = drives.iter().find(|(l, _)| *l == letter)?;
-    Some(mounted_path(prefix, root, &rest[2..]))
-}
-
-fn mounted_path(prefix: &[u16], root: &[u16], tail: &[u16]) -> Vec<u16> {
-    let join = !root.last().is_some_and(|c| SEPARATORS.contains(c))
-        && !tail.first().is_some_and(|c| SEPARATORS.contains(c));
-    let verbatim = !prefix.is_empty() || root.len() + usize::from(join) + tail.len() >= LONG;
-    let mut out = Vec::with_capacity(root.len() + tail.len() + 10);
-    if !verbatim || root.starts_with(&VERBATIM) {
-        out.extend_from_slice(root);
-    } else {
-        out.extend_from_slice(&VERBATIM);
-        if let Some(unc) = root.strip_prefix(&[u16::from(b'\\'); 2][..]) {
-            out.extend("UNC\\".encode_utf16());
-            out.extend_from_slice(unc);
-        } else {
-            out.extend_from_slice(root);
-        }
+    let tail = &rest[2..];
+    if prefix.is_empty() && root.len() + tail.len() >= LONG {
+        let mut out = verbatim(root, tail);
+        out.push(0);
+        return Some(out);
     }
+    let mut out = prefix.to_vec();
+    out.extend_from_slice(root);
     push_tail(&mut out, tail);
     out.push(0);
-    out
+    Some(out)
 }
 
 /// A title's wide path: the host path when it is on a virtual drive, else
@@ -190,6 +186,7 @@ fn wide(path: *const u16) -> Wide {
     if path.is_null() {
         return Wide(path, None);
     }
+    const PATH_CAP: usize = 32_768;
     // SAFETY: the title passes a NUL-terminated path.
     let path_slice = unsafe {
         let len = (0..PATH_CAP).take_while(|&i| *path.add(i) != 0).count();
@@ -203,7 +200,7 @@ fn wide(path: *const u16) -> Wide {
     Wide(path, host)
 }
 
-/// Title paths and translated host paths appear only in opt-in trace diagnostics.
+/// Every title path at trace level, with the host path if rewritten.
 fn trace(path: &[u16], host: Option<&[u16]>) {
     tracing::trace!(
         path = %String::from_utf16_lossy(path),
@@ -219,13 +216,7 @@ fn narrow(path: *const c_char) -> Option<Vec<u16>> {
         return None;
     }
     // SAFETY: the title passes a NUL-terminated path.
-    let bytes = unsafe {
-        let len = (0..PATH_CAP).take_while(|&i| *path.add(i) != 0).count();
-        if len == PATH_CAP {
-            return None;
-        }
-        std::slice::from_raw_parts(path.cast::<u8>(), len)
-    };
+    let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
     // The drive part is ASCII in every code page; decode only candidates.
     match bytes.strip_prefix(br"\\?\").unwrap_or(bytes) {
         [letter, b':', ..] if letter.is_ascii_alphabetic() => {}
@@ -262,7 +253,49 @@ type File = *mut c_void;
 
 // kernel32 and its file API sets.
 
+// The title's opens take their flags from `opens::flags_for`
+// (`LARP_FILES_BUFFERED`); the `buffered` argument of the inner functions is
+// that switch, kept apart so tests can open both ways in one process.
+
 pub extern "system" fn CreateFileW(
+    path: *const u16,
+    access: u32,
+    share: u32,
+    security: *const c_void,
+    disposition: u32,
+    flags: u32,
+    template: Handle,
+) -> Handle {
+    create_file_w(
+        path,
+        access,
+        share,
+        security,
+        disposition,
+        flags,
+        template,
+        opens::buffered(),
+    )
+}
+
+fn create_file_w(
+    path: *const u16,
+    access: u32,
+    share: u32,
+    security: *const c_void,
+    disposition: u32,
+    flags: u32,
+    template: Handle,
+    buffered: bool,
+) -> Handle {
+    let given = opens::flags_for(access, flags, buffered);
+    opens::note(access, flags, given);
+    open_w_as_given(path, access, share, security, disposition, given, template)
+}
+
+/// `CreateFileW` with the flags as given, never rewritten: for our own
+/// opens (DirectStorage's), which are not the title's to buffer.
+pub(crate) fn open_w_as_given(
     path: *const u16,
     access: u32,
     share: u32,
@@ -292,6 +325,31 @@ pub extern "system" fn CreateFileA(
     flags: u32,
     template: Handle,
 ) -> Handle {
+    create_file_a(
+        path,
+        access,
+        share,
+        security,
+        disposition,
+        flags,
+        template,
+        opens::buffered(),
+    )
+}
+
+fn create_file_a(
+    path: *const c_char,
+    access: u32,
+    share: u32,
+    security: *const c_void,
+    disposition: u32,
+    flags: u32,
+    template: Handle,
+    buffered: bool,
+) -> Handle {
+    let given = opens::flags_for(access, flags, buffered);
+    opens::note(access, flags, given);
+    let flags = given;
     match narrow(path) {
         Some(p) => {
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
@@ -326,6 +384,44 @@ pub extern "system" fn CreateFile2(
     disposition: u32,
     params: *const c_void,
 ) -> Handle {
+    create_file2(path, access, share, disposition, params, opens::buffered())
+}
+
+/// The flags are the params' `dwFileFlags` (none without params). Other
+/// flags go in a copy of the params; the title's are left as they were.
+fn create_file2(
+    path: *const u16,
+    access: u32,
+    share: u32,
+    disposition: u32,
+    params: *const c_void,
+    buffered: bool,
+) -> Handle {
+    use windows_sys::Win32::Storage::FileSystem::CREATEFILE2_EXTENDED_PARAMETERS;
+    const SIZE: usize = size_of::<CREATEFILE2_EXTENDED_PARAMETERS>();
+    // SAFETY: the title's params begin with their size. Only params of the
+    // size we know are copied (a copy of others would lose or invent bytes).
+    let whole =
+        !params.is_null() && unsafe { params.cast::<u32>().read_unaligned() } as usize == SIZE;
+    let mut own = None;
+    if whole {
+        // SAFETY: the title's params, a struct of this layout and size.
+        let mut copy = unsafe {
+            params
+                .cast::<CREATEFILE2_EXTENDED_PARAMETERS>()
+                .read_unaligned()
+        };
+        let flags = copy.dwFileFlags;
+        let given = opens::flags_for(access, flags, buffered);
+        opens::note(access, flags, given);
+        if given != flags {
+            copy.dwFileFlags = given;
+            own = Some(copy);
+        }
+    }
+    let params = own
+        .as_ref()
+        .map_or(params, |c| std::ptr::from_ref(c).cast());
     let p = wide(path);
     host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
         p.ptr(),
@@ -551,10 +647,8 @@ pub extern "system" fn ReadFile(
         // away whole and mapped again to change one page of it, `xmem.rs`).
         // A read that completes later (overlapped) is not held.
         let _held = larp_gpu::title_memory_reading(buffer as usize, len as usize);
-        let done = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32)(
-            file, buffer, len, read, overlapped,
-        );
-        // SAFETY: plain call.
+        let native = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32);
+        let done = native(file, buffer, len, read, overlapped);
         (done, unsafe { GetLastError() })
     };
     // An overlapped read still under way gets its bytes later, and nothing
@@ -776,6 +870,7 @@ pub(crate) fn module() -> HleModule {
             "kernel32.dll",
             "kernelbase.dll",
             "api-ms-win-core-file-*",
+            "api-ms-win-core-handle-*",
             "api-ms-win-core-processenvironment-*",
             "ucrtbase.dll",
             "api-ms-win-crt-stdio-*",
@@ -831,70 +926,31 @@ pub(crate) fn module() -> HleModule {
 mod tests {
     use super::*;
 
-    fn check_path(root: &str, prefix: &[u16], tail: &str, expected: &str) {
-        let root = root_wide(Path::new(root));
-        let tail: Vec<_> = tail.encode_utf16().collect();
-        let actual = mounted_path(prefix, &root, &tail);
-        assert_eq!(String::from_utf16(&actual).unwrap(), format!("{expected}\0"));
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
     }
 
-    #[test]
-    fn drive_root_supplies_its_own_separator() {
-        for tail in [r"\dir/name", "/dir/name", "dir/name"] {
-            check_path(r"D:\", &VERBATIM, tail, r"\\?\D:\dir\name");
-            check_path(r"D:\", &[], tail, r"D:\dir\name");
-        }
-        check_path(r"D:\", &VERBATIM, "", r"\\?\D:\");
-        check_path(r"D:\", &[], "", r"D:\");
-        for tail in [r"\name", "name"] {
-            check_path(r"D:\game", &VERBATIM, tail, r"\\?\D:\game\name");
-            check_path(r"D:\game", &[], tail, r"D:\game\name");
-        }
-        check_path(r"D:\game", &[], "", r"D:\game\");
+    fn host(path: &str) -> String {
+        let mut out = translate(&wide(path)).expect("translates");
+        assert_eq!(out.pop(), Some(0), "NUL-terminated");
+        String::from_utf16(&out).expect("UTF-16")
     }
 
     #[test]
     fn a_tail_never_climbs_above_the_mount_root() {
-        for tail in [r"\a\..\..\..\b", r"..\..\b", r"/a/./..//b"] {
-            check_path(r"D:\game", &[], tail, r"D:\game\b");
-            check_path(r"D:\game", &VERBATIM, tail, r"\\?\D:\game\b");
-            check_path(r"D:\", &[], tail, r"D:\b");
-        }
-        check_path(r"D:\game", &[], r"\..\..", r"D:\game");
-        check_path(r"D:\game", &[], r"\a\..\", r"D:\game\");
-        check_path(r"D:\game", &[], "/a/./b/", r"D:\game\a\b\");
-        check_path(r"\\?\D:\", &VERBATIM, "/../", r"\\?\D:\");
-    }
-
-    #[test]
-    fn unc_and_long_paths_normalize_the_same_tail_once() {
-        let root = r"\\server\share\game";
-        check_path(root, &[], r"..\a/./b/", r"\\server\share\game\a\b\");
-        check_path(root, &VERBATIM, r"..\a/./b/", r"\\?\UNC\server\share\game\a\b\");
-        let long = format!("{}../../last/", "a/../".repeat(60));
-        check_path(root, &[], &long, r"\\?\UNC\server\share\game\last\");
-        check_path(r"\\?\UNC\server\share\game", &VERBATIM, &long, r"\\?\UNC\server\share\game\last\");
-        check_path(r"D:\", &[], &long, r"\\?\D:\last\");
-    }
-
-    #[test]
-    fn overlong_paths_are_passed_through() {
-        let mut wide_path = vec![u16::from(b'x'); PATH_CAP];
-        wide_path.push(0);
-        assert_eq!(wide(wide_path.as_ptr()).ptr(), wide_path.as_ptr());
-        let mut ansi = vec![b'x'; PATH_CAP];
-        ansi.push(0);
-        assert_eq!(narrow(ansi.as_ptr().cast()), None);
-    }
-
-    #[test]
-    fn drive_root_names_the_same_file_across_the_long_path_threshold() {
-        let relative = "a".repeat(LONG - r"D:\game\".len());
-        check_path(r"D:\game", &[], &relative, &format!(r"\\?\D:\game\{relative}"));
-        // A leading separator takes root.len() + tail.len() from LONG - 1
-        // to LONG. Only the latter needs a verbatim prefix.
-        let name = "a".repeat(LONG - 1 - r"D:\dir/".len());
-        check_path(r"D:\", &[], &format!("dir/{name}"), &format!(r"D:\dir\{name}"));
-        check_path(r"D:\", &[], &format!(r"\dir/{name}"), &format!(r"\\?\D:\dir\{name}"));
+        let letter = b'X';
+        let root = root_wide(Path::new("C:\\mount\\root"));
+        let root_text = String::from_utf16(&root).expect("UTF-16");
+        drives().push((u16::from(letter), root.clone()));
+        assert_eq!(host("X:\\a\\b"), format!("{root_text}\\a\\b"));
+        assert_eq!(host("X:\\a\\..\\..\\..\\b"), format!("{root_text}\\b"));
+        assert_eq!(host("X:..\\..\\b"), format!("{root_text}\\b"));
+        assert_eq!(host("X:\\..\\.."), root_text);
+        assert_eq!(host("X:\\a\\..\\"), root_text);
+        assert_eq!(host("X:/a/./b"), format!("{root_text}\\a\\b"));
+        assert_eq!(host("X:"), root_text, "bare X: is the root");
+        let long = format!("X:\\{}", vec!["d"; 200].join("\\"));
+        assert!(host(&long).ends_with("\\d"));
+        drives().retain(|(l, _)| *l != u16::from(letter));
     }
 }

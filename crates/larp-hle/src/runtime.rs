@@ -12,20 +12,20 @@ pub fn set_main_image(base: usize) {
     MAIN_IMAGE_BASE.store(base, Ordering::Release);
 }
 
-/// The `SizeOfImage` of the image mapped at `base` (from larpcity/larp#1525).
+pub fn main_image() -> Option<usize> {
+    match MAIN_IMAGE_BASE.load(Ordering::Acquire) {
+        0 => None,
+        base => Some(base),
+    }
+}
+
+/// The `SizeOfImage` of the image mapped at `base`.
 pub(crate) fn image_size(base: usize) -> usize {
     // SAFETY: a mapped image keeps its headers: `e_lfanew` at 0x3c, and the
     // 64-bit optional header's `SizeOfImage` at NT headers + 0x50.
     unsafe {
         let nt = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
         ((nt + 0x50) as *const u32).read_unaligned() as usize
-    }
-}
-
-pub fn main_image() -> Option<usize> {
-    match MAIN_IMAGE_BASE.load(Ordering::Acquire) {
-        0 => None,
-        base => Some(base),
     }
 }
 
@@ -105,9 +105,7 @@ impl Title {
                 .find(|(p, _)| p == path)
                 .map(|(_, text)| text.as_str())
         };
-        let id = get("Game/TitleId")
-            .filter(|v| v.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|v| u32::from_str_radix(v, 16).ok());
+        let id = get("Game/TitleId").and_then(|v| u32::from_str_radix(v, 16).ok());
         let storage_mb = get("Game/PersistentLocalStorage/SizeMB").and_then(|v| v.parse().ok());
         Title {
             id: id.unwrap_or(0),
@@ -129,10 +127,10 @@ impl Title {
         self.storage.with_file_name("settings.ini")
     }
 
-    /// Where the game window was last (`larp_gpu::windowplace`): beside
-    /// the settings.
-    pub fn window_file(&self) -> PathBuf {
-        self.storage.with_file_name("game-window.json")
+    /// Per-title achievements store (`crate::achievements`): beside `settings.ini`
+    /// and `saves/`.
+    pub fn achievements_file(&self) -> PathBuf {
+        self.storage.with_file_name("achievements.json")
     }
 }
 
@@ -187,6 +185,7 @@ fn elements(text: &str) -> Vec<(String, String)> {
 static TITLE: Mutex<Option<Title>> = Mutex::new(None);
 
 pub fn set_title(title: Title) {
+    crate::achievements::bind_title(&title);
     *TITLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(title);
 }
 
@@ -199,101 +198,159 @@ pub fn title() -> Title {
         .unwrap_or_default()
 }
 
-/// Titles pace themselves with short waits (about 4 ms per 5.3 ms mixer
-/// block). Keep millisecond timers even when the window is occluded.
+fn console_power_policy(eco_qos: Option<&str>) -> windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    };
+
+    let mut control = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    if !eco_qos.is_some_and(|v| v.trim() == "0") {
+        control |= PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    }
+    PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: control,
+        StateMask: 0,
+    }
+}
+
+fn power_policy_fallback(
+    policy: windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE,
+) -> Option<windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE> {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE,
+    };
+    let both = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION | PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    if (policy.ControlMask & both) == both {
+        Some(PROCESS_POWER_THROTTLING_STATE {
+            Version: policy.Version,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        })
+    } else {
+        None
+    }
+}
+
+/// Applies `policy` via `set_info`, retrying once without
+/// `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` (unsupported on Windows 10)
+/// when both timer-resolution and execution-speed flags were requested.
+/// Returns `(applied, used_fallback)`.
+fn apply_power_policy_with(
+    policy: windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE,
+    mut set_info: impl FnMut(&windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE) -> bool,
+) -> (bool, bool) {
+    if set_info(&policy) {
+        return (true, false);
+    }
+    if let Some(fallback) = power_policy_fallback(policy) {
+        return (set_info(&fallback), true);
+    }
+    (false, false)
+}
+
+/// Gives the process the console's millisecond timers and keeps EcoQoS
+/// execution-speed throttling disabled so audio/XMA/mix threads stay
+/// completely unthrottled even when `LARP_UNFOCUSED_FPS` caps background
+/// frame pacing. Titles pace themselves with short waits (the title's audio
+/// mixer sleeps about 4 ms per 5.3 ms block) and cannot tune the timer on
+/// the console; Windows 11 drops both timer resolution and execution speed
+/// while the window is unfocused unless the process opts out. On Windows 10,
+/// where `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` is rejected, we
+/// retry with execution-speed throttling disabled alone.
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
-
-    disable_ecoqos();
-    // SAFETY: process-wide timer resolution request.
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation};
+    let eco_qos = std::env::var("LARP_DISABLE_ECOQOS").ok();
+    let keep = console_power_policy(eco_qos.as_deref());
+    let (applied, used_fallback) = apply_power_policy_with(keep, |state| {
+        // SAFETY: plain process settings; `state` outlives the call.
+        unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                std::ptr::from_ref(state).cast(),
+                size_of_val(state) as u32,
+            ) != 0
+        }
+    });
+    if used_fallback {
+        if applied {
+            tracing::info!(
+                "power throttling: IGNORE_TIMER_RESOLUTION unsupported; disabled execution-speed throttling only"
+            );
+        } else {
+            tracing::warn!("power throttling: fallback execution-speed opt-out failed");
+        }
+    } else if !applied {
+        tracing::warn!("power throttling: SetProcessInformation failed");
+    }
+    // SAFETY: plain timer resolution request for the current process.
     unsafe {
         timeBeginPeriod(1);
     }
 }
 
-/// LARP_DISABLE_ECOQOS=0 leaves execution speed to Windows while retaining
-/// the timer request. Supply the entire control mask in one process update.
-fn disable_ecoqos() {
-    let setting = std::env::var("LARP_DISABLE_ECOQOS").ok();
-    configure_throttling(setting.as_deref(), set_power_throttling);
-}
-
-fn configure_throttling(setting: Option<&str>, mut apply: impl FnMut(u32) -> bool) {
-    use windows_sys::Win32::System::Threading::{
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
-    };
-    if setting.map(str::trim) == Some("0") {
-        apply(TIMER);
-    } else if !apply(SPEED | TIMER) {
-        // If the combined update is rejected, apply each opt-out independently
-        // so the 1 ms mixer timer opt-out is never dropped silently.
-        apply(SPEED);
-        apply(TIMER);
-    }
-}
-
-fn set_power_throttling(mask: u32) -> bool {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
-    };
-    let keep = PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: mask,
-        StateMask: 0,
-    };
-    // SAFETY: the current process pseudo-handle and state are valid for this call.
-    let ok = unsafe {
-        SetProcessInformation(
-            GetCurrentProcess(),
-            ProcessPowerThrottling,
-            (&raw const keep).cast(),
-            size_of_val(&keep) as u32,
-        )
-    };
-    if ok == 0 {
-        let error = std::io::Error::last_os_error();
-        tracing::debug!(mask, %error, "could not set process power throttling");
-    }
-    ok != 0
-}
-
 #[cfg(test)]
-#[test]
-fn ecoqos_opt_out_preserves_timers_and_handles_older_windows() {
-    use windows_sys::Win32::System::Threading::{
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
-    };
-    let masks = |setting, success| {
-        let mut calls = Vec::new();
-        configure_throttling(setting, |mask| {
-            calls.push(mask);
-            success
-        });
-        calls
-    };
-    assert_eq!(masks(None, true), [SPEED | TIMER]);
-    assert_eq!(masks(Some("1"), false), [SPEED | TIMER, SPEED, TIMER]);
-    assert_eq!(masks(Some(" 0 "), true), [TIMER]);
-    assert_eq!(masks(Some("0"), false), [TIMER]);
-}
+mod power_policy_tests {
+    use super::*;
 
-#[cfg(test)]
-mod title_id_tests {
-    use super::Title;
-
-    fn id(text: &str) -> u32 {
-        Title::from_manifest(&format!("<Game><TitleId>{text}</TitleId></Game>")).id
+    #[test]
+    fn console_timing_and_execution_speed_opt_out() {
+        let default = console_power_policy(None);
+        assert_eq!(default.ControlMask, 0x4 | 0x1);
+        assert_eq!(default.StateMask, 0);
+        let explicit_disable = console_power_policy(Some("1"));
+        assert_eq!(explicit_disable.ControlMask, 0x4 | 0x1);
+        assert_eq!(explicit_disable.StateMask, 0);
+        let allow_eco_qos = console_power_policy(Some("0"));
+        assert_eq!(allow_eco_qos.ControlMask, 0x4);
+        assert_eq!(allow_eco_qos.StateMask, 0);
     }
 
     #[test]
-    fn title_id_is_plain_hex() {
-        assert_eq!(id("4D5307E6"), 0x4D5307E6);
-        assert_eq!(id("1f"), 0x1F);
-        // from_str_radix accepts a leading sign; a title id has none.
-        assert_eq!(id("+1F"), 0);
-        assert_eq!(id("+"), 0);
+    fn primary_power_policy_succeeds_without_fallback() {
+        let policy = console_power_policy(None);
+        let mut seen = Vec::new();
+        let result = apply_power_policy_with(policy, |state| {
+            seen.push((state.ControlMask, state.StateMask));
+            true
+        });
+        assert_eq!(result, (true, false));
+        assert_eq!(seen, vec![(0x4 | 0x1, 0)]);
+    }
+
+    #[test]
+    fn win10_rejection_falls_back_to_execution_speed_only() {
+        let policy = console_power_policy(None);
+        let mut seen = Vec::new();
+        let result = apply_power_policy_with(policy, |state| {
+            seen.push((state.ControlMask, state.StateMask));
+            state.ControlMask == 0x1
+        });
+        assert_eq!(result, (true, true));
+        assert_eq!(seen, vec![(0x4 | 0x1, 0), (0x1, 0)]);
+
+        let mut failed_seen = Vec::new();
+        let failed = apply_power_policy_with(policy, |state| {
+            failed_seen.push((state.ControlMask, state.StateMask));
+            false
+        });
+        assert_eq!(failed, (false, true));
+        assert_eq!(failed_seen, vec![(0x4 | 0x1, 0), (0x1, 0)]);
+    }
+
+    #[test]
+    fn eco_qos_zero_does_not_retry_execution_speed_fallback() {
+        let policy = console_power_policy(Some("0"));
+        let mut seen = Vec::new();
+        let result = apply_power_policy_with(policy, |state| {
+            seen.push((state.ControlMask, state.StateMask));
+            false
+        });
+        assert_eq!(result, (false, false));
+        assert_eq!(seen, vec![(0x4, 0)]);
     }
 }

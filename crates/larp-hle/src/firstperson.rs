@@ -21,7 +21,6 @@ static SAVED: AtomicU32 = AtomicU32::new(0);
 /// The option's value (`crate::settings`).
 pub fn set(on: bool) {
     ON.store(on, Ordering::Release);
-    larp_gpu::framewarp::set_first_person(on);
 }
 
 pub fn on() -> bool {
@@ -53,11 +52,16 @@ pub unsafe fn selecting(mode: *mut u32) {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn holds_first_person_and_gives_the_titles_mode_back() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set(false);
         let mut mode = 1u32;
         // SAFETY: a u32 of the test's own.
         let mut select = || unsafe {

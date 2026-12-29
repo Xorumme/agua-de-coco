@@ -176,15 +176,17 @@ impl Block {
 fn release(block: Block) {
     add(RELEASED, 1);
     add(RELEASED_BYTES, block.size);
-    crate::host::retire(block.buffer);
+    crate::host::retire_release(block.size as usize, block.buffer);
 }
 
 /// A texture's buffer.
 pub(crate) struct Kept {
     case: Case,
+    retail: Option<crate::m6_host::retail::Allocation>,
     buffer: ID3D12Resource,
     data: usize,
     size: u64,
+    rows: u32,
     /// The host texture's subresource 0 in the buffer, at offset 0.
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     /// The frames the copies in the air were sent in, oldest first.
@@ -262,11 +264,13 @@ const ITEMS: usize = FIRST_COPIES + 5;
 const ITEM_COPIES: usize = FIRST_COPIES + 6;
 const ITEM_NOT_COPIED: usize = FIRST_COPIES + 7;
 const ITEMS_FREED: usize = FIRST_COPIES + 8;
+const STARTED_TOLD: usize = FIRST_COPIES + 9;
+const STARTED_UNREADABLE: usize = FIRST_COPIES + 10;
 /// The check's reads (diagnostics): judged (once a frame per buffer), by
 /// case; before any copy had run; with a copy sent two frames ago or more
 /// not yet run; at an address of no buffer.
 #[cfg(feature = "diagnostics")]
-const READS_BY: usize = FIRST_COPIES + 9; // + Case
+const READS_BY: usize = FIRST_COPIES + 11; // + Case
 #[cfg(feature = "diagnostics")]
 const READ_BEFORE_ANY: usize = READS_BY + CASES; // + Case
 #[cfg(feature = "diagnostics")]
@@ -276,7 +280,7 @@ const READ_NO_BUFFER: usize = READ_LATE + CASES;
 #[cfg(feature = "diagnostics")]
 const N: usize = READ_NO_BUFFER + 1;
 #[cfg(not(feature = "diagnostics"))]
-const N: usize = FIRST_COPIES + 9;
+const N: usize = FIRST_COPIES + 11;
 
 static EVER: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 
@@ -367,7 +371,8 @@ fn make_kept(resource: usize, case: Case) -> Result<usize, &'static str> {
         let mip = plane.layout.mips.first()?;
         Some((plane.layout.desc.swizzle.0 == 0, u64::from(mip.pitch) * u64::from(plane.layout.desc.element_bytes)))
     });
-    if console != Some((true, u64::from(footprint.Footprint.RowPitch))) {
+    let console_rows = console == Some((true, u64::from(footprint.Footprint.RowPitch)));
+    if !console_rows {
         add(PITCH_DIFFERS + case as usize, 1);
         once_by!(
             case,
@@ -380,11 +385,26 @@ fn make_kept(resource: usize, case: Case) -> Result<usize, &'static str> {
         );
     }
     let block = Block::make(total).ok_or("no read-back buffer")?;
+    if console_rows {
+        let bytes = footprint.Footprint.RowPitch as usize * rows as usize;
+        let first_rows = unsafe { std::slice::from_raw_parts_mut(block.data as *mut u8, bytes) };
+        match crate::texevents::told_contents(this, first_rows) {
+            Some(true) => add(STARTED_TOLD, 1),
+            Some(false) => add(STARTED_UNREADABLE, 1),
+            None => {}
+        }
+    }
     let k = Arc::new(Kept {
         case,
+        retail: if crate::perf_flags::m6_de_uma() && matches!(case, Case::ReadMap) {
+            crate::m6_host::retail::allocation(resource)
+        } else {
+            None
+        },
         buffer: block.buffer,
         data: block.data,
         size: block.size,
+        rows,
         footprint,
         in_air: Mutex::default(),
         ran_sent: AtomicU64::new(0),
@@ -439,19 +459,6 @@ pub(crate) fn forget(resource: usize) {
     release(Block { buffer: k.buffer.clone(), data: k.data, size: k.size });
 }
 
-/// Non-consuming check of the work in [`written`] for send-as-prepared
-/// (adapted from CUWF, vodka #1048). Registration publishes the buffer and
-/// any first copy together under KEPT. A later registration is still picked
-/// up by [`written`], which alone drains the pending copies.
-pub(crate) fn will_copy(writes: &[usize]) -> bool {
-    let kepts = kept();
-    copies_written(writes, &kepts.by_resource, !kepts.first.is_empty())
-}
-
-fn copies_written<T>(writes: &[usize], buffered: &HashMap<usize, T>, owed: bool) -> bool {
-    owed || (!buffered.is_empty() && writes.iter().any(|resource| buffered.contains_key(resource)))
-}
-
 /// The buffers to copy behind a submission of `runs`: of each texture the
 /// runs' lists moved into a write state, and each asked for since the last
 /// submission with a host copy already made.
@@ -463,13 +470,13 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
             return work;
         }
         for run in runs {
-            run.for_each_wrote(|resource, copy| {
+            for (resource, copy) in run.wrote() {
                 if let Some(k) = kepts.by_resource.get(&resource)
                     && !work.iter().any(|(w, _)| Arc::ptr_eq(w, k))
                 {
-                    work.push((k.clone(), copy.clone()));
+                    work.push((k.clone(), copy));
                 }
-            });
+            }
         }
         !kepts.first.is_empty()
     };
@@ -485,7 +492,11 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
 /// Records the copies of `work` ([`written`]) into `list`: each host
 /// texture's subresource 0 into its buffer. The textures are in the copy
 /// source state (`super::behind`'s barriers).
-pub(super) fn record(list: &ID3D12GraphicsCommandList, work: &[(Arc<Kept>, Arc<HostTexture>)]) {
+pub(super) fn record(
+    list: &ID3D12GraphicsCommandList,
+    work: &[(Arc<Kept>, Arc<HostTexture>)],
+    retail: &mut Vec<crate::m6_host::retail::Recorded>,
+) {
     for (k, copy) in work {
         // SAFETY: an open list; the buffer and the texture are live (the
         // map and the work hold them; a released buffer is retired past
@@ -502,6 +513,26 @@ pub(super) fn record(list: &ID3D12GraphicsCommandList, work: &[(Arc<Kept>, Arc<H
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
             };
             list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+        }
+        if crate::perf_flags::m6_de_uma() && let Some(allocation) = k.retail {
+            let pitch = k.footprint.Footprint.RowPitch;
+            if let Some(capture) = crate::m6_host::retail::texture_member(allocation, 0)
+                .and_then(|member| {
+                    let depth_pitch = pitch.checked_mul(k.rows)?;
+                    let size = (depth_pitch as usize).checked_mul(k.footprint.Footprint.Depth as usize)?;
+                    crate::m6_host::retail::Recorded::allocate(member, crate::m6_host::Layout {
+                        size, pitch, depth_pitch,
+                    })
+                })
+            {
+                // SAFETY: the same source and footprint as the legacy copy above.
+                unsafe {
+                    let src = crate::texture::part(&copy.texture, 0);
+                    let dst = crate::texture::rows(&capture.buffer, k.footprint);
+                    list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                }
+                retail.push(capture);
+            }
         }
     }
 }
@@ -634,33 +665,6 @@ pub fn item_free(block: usize) -> bool {
     true
 }
 
-/// Computes adjusted `(row_pitch, slice_pitch)` for a title `LinearLayout`
-/// reading directly from a layer-owned `ItemBlock` whose D3D12 `RowPitch`
-/// exceeds the unpadded row width.
-pub fn linear_layout_pitches(
-    orig_pitch: u32,
-    orig_rows: u32,
-    block_pitch: u32,
-    block_rows: u32,
-) -> Option<(u32, u32)> {
-    if block_pitch > orig_pitch && block_rows == orig_rows && block_rows > 0 {
-        Some((block_pitch, block_pitch.checked_mul(block_rows)?))
-    } else {
-        None
-    }
-}
-
-/// Returns `(RowPitch, rows)` if `block` is a live layer-owned `ItemBlock`.
-pub fn item_pitch_and_rows(block: usize) -> Option<(u32, u32)> {
-    if block == 0 {
-        return None;
-    }
-    kept()
-        .items
-        .get(&block)
-        .map(|b| (b.footprint.Footprint.RowPitch, b.rows))
-}
-
 // ----- The check (diagnostics) -----
 
 /// The title reads the buffer at `address` (a reader's pointer: a
@@ -752,6 +756,11 @@ pub(super) fn report(frames: f64) {
         ever[MORE_PARTS + Case::ReadMap as usize],
         ever[ITEM_PITCH],
     );
+    tracing::debug!(
+        "  readback buffers started from the contents the title stated {}, of them unreadable {}",
+        ever[STARTED_TOLD] + ever[STARTED_UNREADABLE],
+        ever[STARTED_UNREADABLE],
+    );
     let ran = d[RAN];
     tracing::debug!(
         "  readback buffers' copies per frame: region maps {:.1} ({:.2} MB), query targets {:.1} ({:.2} MB), water \
@@ -807,49 +816,4 @@ pub(super) fn report(frames: f64) {
         ever[READ_LATE + 1],
         ever[READ_LATE + 4],
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn linear_layout_only_expands_matching_padded_rows_without_overflow() {
-        assert_eq!(linear_layout_pitches(3456, 536, 3584, 536), Some((3584, 1_921_024)));
-        assert_eq!(linear_layout_pitches(3840, 536, 3840, 536), None);
-        assert_eq!(linear_layout_pitches(3840, 536, 3584, 536), None);
-        assert_eq!(linear_layout_pitches(3456, 536, 3584, 134), None);
-        assert_eq!(linear_layout_pitches(3456, 0, 3584, 0), None);
-        assert_eq!(linear_layout_pitches(1, 2, 1 << 31, 2), None);
-        assert_eq!(linear_layout_pitches(1, 1, u32::MAX, 1), Some((u32::MAX, u32::MAX)));
-        assert_eq!(item_pitch_and_rows(0), None);
-        assert_eq!(item_pitch_and_rows(usize::MAX), None);
-    }
-
-    #[test]
-    #[ignore = "requires a D3D12 adapter with enhanced barriers"]
-    fn only_live_item_blocks_supply_pitch_and_rows() {
-        let block = Block::make(3584 * 536).unwrap();
-        let address = block.data;
-        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
-        footprint.Footprint.RowPitch = 3584;
-        let item = ItemBlock { block, resource: 0, subresource: 0, footprint, rows: 536 };
-        assert!(kept_mut().items.insert(address, item).is_none());
-        assert_eq!(item_pitch_and_rows(address), Some((3584, 536)));
-        assert_eq!(item_pitch_and_rows(address + 1), None);
-        assert!(item_free(address));
-        assert_eq!(item_pitch_and_rows(address), None);
-    }
-
-    #[test]
-    fn readback_includes_owed_copies_and_only_buffered_writes() {
-        let buffered = HashMap::from([(7, ())]);
-        // A first copy or a retry is due even with no writes in this call.
-        assert!(copies_written(&[], &buffered, true));
-        assert!(copies_written(&[2, 3], &buffered, true));
-        assert!(copies_written(&[2, 7], &buffered, false));
-        assert!(!copies_written(&[2, 3], &buffered, false));
-        assert!(!copies_written(&[], &buffered, false));
-        assert!(!copies_written(&[7], &HashMap::<usize, ()>::new(), false));
-    }
 }

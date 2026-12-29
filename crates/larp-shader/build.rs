@@ -1,30 +1,47 @@
-// Shared manifest framework adapted from ka1qux / Clancy.
-#[allow(dead_code)]
-mod translation_format;
-use std::{env, fs, path::PathBuf};
-use translation_format as format;
+use std::path::PathBuf;
 
 fn main() {
-    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    // Watching a nonexistent path makes Cargo rebuild on every invocation.
-    // Watch its parent until the first table is generated.
-    let tables = if root.join("translation").is_dir() { "translation" } else { "." };
-    for input in format::INPUTS.into_iter().chain(["src", tables]) {
-        println!("cargo:rerun-if-changed={input}");
+    link_bitwuzla();
+}
+
+fn link_bitwuzla() {
+    if std::env::var_os("CARGO_FEATURE_SMT_VERIFY").is_none()
+        || std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() != Ok("unix")
+    {
+        return;
     }
-    let digest = format::sources_digest(&root).expect("translator sources");
-    println!("cargo:rustc-env=LARP_SHADER_SOURCES_DIGEST={}", format::hex(&digest));
-    let release = env::var("PROFILE").as_deref() == Ok("release")
-        && env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc")
-        && env::var_os("CARGO_FEATURE_HOST").is_some()
-        && env::var_os("CARGO_FEATURE_DIAGNOSTICS").is_none();
-    println!("cargo:rustc-env=LARP_SHADER_RELEASE={}", u8::from(release));
-    let (text, packed, ids) = format::read_directory(&root.join("translation")).unwrap_or_else(|err| {
-        println!("cargo:warning=translation table unavailable ({err}), using source keys");
-        Default::default()
-    });
-    fs::write(out.join("translation-manifest.txt"), text).unwrap();
-    fs::write(out.join("translation-digests.bin"), packed).unwrap();
-    fs::write(out.join("translation-ids.bin"), ids).unwrap();
+    println!("cargo:rerun-if-env-changed=BITWUZLA_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=LARP_TOOLS");
+    let lib_dir = std::env::var_os("BITWUZLA_LIB_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LARP_TOOLS").map(|t| PathBuf::from(t).join("bitwuzla/lib")))
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("larp/tools/bitwuzla/lib"))
+        })
+        .expect("set BITWUZLA_LIB_DIR or LARP_TOOLS for --features smt-verify");
+    assert!(
+        lib_dir.join("libbitwuzla.a").exists(),
+        "libbitwuzla.a not found in {} (set BITWUZLA_LIB_DIR)",
+        lib_dir.display()
+    );
+    println!("cargo:rustc-link-search=native={}", lib_dir.display());
+    for lib in [
+        "bitwuzla",
+        "bitwuzlals",
+        "bitwuzlabv",
+        "bitwuzlabb",
+        "mpfr",
+        "gmpxx",
+        "gmp",
+    ] {
+        if lib_dir.join(format!("lib{lib}.a")).exists() {
+            println!("cargo:rustc-link-lib=static:-bundle={lib}");
+        }
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-lib=dylib=c++");
+    } else {
+        println!("cargo:rustc-link-lib=dylib=stdc++");
+    }
+    println!("cargo:rustc-link-lib=dylib=m");
 }

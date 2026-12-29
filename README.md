@@ -16,8 +16,8 @@ Na praia, a bandeira avisa como está o mar antes de você entrar. Aqui é igual
 
 | | Como está |
 |---|---|
-| 🟢 **Pode entrar** | 4K com DLSS Qualidade, HDR e ray tracing em uma RTX 5080 · conquistas com aviso na tela · launcher em português e inglês |
-| 🟡 **Entre com atenção** | DLSS 5 em 100 %: a média passa de 30 FPS, mas os trechos pesados ainda caem abaixo disso · DualSense, que passou nos testes automáticos mas ainda não em horas de jogo · as versões de teste (RC) |
+| 🟢 **Pode entrar** | A **0.2.0**, versão estável · 4K com DLSS Qualidade, HDR e ray tracing em uma RTX 5080 · conquistas com aviso na tela · launcher em português e inglês |
+| 🟡 **Entre com atenção** | DLSS 5 em 100 %: a média passa de 30 FPS, mas os trechos pesados ainda caem abaixo disso · Frame Gen, que ainda pode deixar um rastro curto em carros em movimento |
 | 🔴 **Ainda não** | 60 FPS com DLSS 5 |
 | ⚪ **Não é nossa praia** | Placas de vídeo AMD e Intel. Não são e não serão o objetivo: [entenda](#para-quem-é) |
 
@@ -48,31 +48,36 @@ Cada teste responde a uma pergunta diferente. Estes são os números da série *
 - O número saiu estranho? A volta é repetida.
 - As 360 voltas incluem versões de laboratório e o Larp More Better, que medimos para comparar. Outras 18 falharam ou foram descartadas, e não entram na conta.
 
-**O que a sessão longa mostrou:** com DLSS 5 e Frame Gen 2x, nenhuma queda. A média foi de 29,4 para 29,0 quadros reais entre a primeira e a última passagem. A memória da placa ficou entre 11,5 e 12,2 GB. Foi feita durante a preparação da rc.4; a versão seguinte ainda não completou a dela.
+**O que a sessão longa mostrou:** com DLSS 5 e Frame Gen 2x, nenhuma queda. A média foi de 29,4 para 29,0 quadros reais entre a primeira e a última passagem. A memória da placa ficou entre 11,5 e 12,2 GB. Foi feita durante a preparação da rc.4 e não foi repetida na versão final.
 
 ## Quanto rende
 
 RTX 5080, 4K com DLSS Qualidade, HDR e ray tracing. O segundo número é a média do 1 % de quadros mais lentos.
 
-| Versão | Situação | Com DLSS 5 | Sem DLSS 5 |
+| Versão | Trajeto | Com DLSS 5 | Sem DLSS 5 |
 |---|---|---|---|
-| **0.1.0** estável | Percurso do VIrage 0.7.3 | 32,7 · 24,4 | 39,2 · 28,2 |
-| **0.2.0-rc.4** teste | Centro da cidade | 31,4 · 27,8 | |
-| **0.2.0-rc.4** teste | Trecho pesado, a 360 km/h | 30,9 · 25,2 | |
+| **0.1.0** | Cidade | 32,5 · 29,3 | 44,8 · 38,7 |
+| **0.2.0-rc.1** | Cidade | 32,4 · 28,9 | 44,4 · 37,9 |
+| **0.1.0** | Alta velocidade | 27,5 · 22,8 | 36,4 · 29,0 |
+| **0.2.0-rc.1** | Alta velocidade | 28,7 · 22,6 | 37,7 · 28,1 |
 
-As duas versões foram medidas em percursos diferentes, então não compare uma linha com a outra.
+Essas quatro linhas são do mesmo dia e dos mesmos percursos, com DLSS 5 em 100 %. Depois da rc.1, o DLSS 5 ganhou fila própria e subiu mais: de 29,1 para 31,1 no trecho pesado da rc.3. A 0.2.0 final não foi medida lado a lado com a 0.1.0. Todos os números estão nas [notas da versão](PATCH-NOTES.md#desempenho-da-020).
 
 **Para onde vamos:** 30 FPS firmes com DLSS 5 e 60 sem ele. Depois, 60 com ele. São metas, não promessas.
 
 ## Primeiro gole
 
-1. Baixe em [Releases](https://github.com/Xorumme/agua-de-coco/releases) e extraia em uma pasta própria. A **0.1.0** é a estável; as **RC** são para quem gosta de testar.
+1. Baixe em [Releases](https://github.com/Xorumme/agua-de-coco/releases) e extraia em uma pasta própria. A **0.2.0** é a estável.
 2. Abra o launcher e mostre onde está o jogo. Ele baixa o que falta da NVIDIA.
-3. Espere a primeira abertura. Ela prepara os shaders e demora bem mais que as outras.
-4. Dentro do jogo, **F10** abre os ajustes.
+3. Espere a primeira abertura. Ela prepara o jogo e os shaders, e demora bem mais que as outras.
+4. Dentro do jogo, **F10** abre os ajustes e **F9** mostra o FPS.
+
+**De fábrica:** DLSS em Qualidade, ray tracing ligado, DLSS 5 e Ray Reconstruction desligados, tela em 4K com HDR. Se a sua tela não é 4K HDR, troque no launcher antes de jogar.
+
+**Vem da 0.1.0?** Seus saves e conquistas são copiados. Os ajustes de imagem começam do zero, porque o motor é outro.
 
 <div align="center">
-<img src="docs/imagens/launcher.png" alt="Tela inicial do launcher, com tema de praia e predefinições de qualidade" width="820">
+<img src="docs/imagens/launcher.png" alt="Tela inicial do launcher: fim de tarde no Rio de Janeiro, botão Jogar, ajustes de imagem e conquistas" width="820">
 </div>
 
 ## O PC de teste
@@ -86,10 +91,10 @@ Algo deu errado? [Conte para a gente](https://github.com/Xorumme/agua-de-coco/is
 
 | Ingrediente | De quem |
 |---|---|
-| Motor da 0.2.0 | [Larp More Better](https://github.com/larp-more-better/larp-more-better) 0.9.1, com os nossos ajustes |
-| Launcher, e o motor da 0.1.0 | Vodka 0.9.2, que veio do larp ([README original](docs/VODKA-README.md)) |
+| Motor da 0.2.0 | [Larp More Better](https://github.com/larp-more-better/larp-more-better) 0.9.1, com os nossos ajustes ([README original](docs/LMB-README.md)) |
+| Launcher, e o motor da 0.1.0 | Vodka 0.9.2, que veio do larp ([README original](launcher-01/docs/VODKA-README.md)) |
 | Benchmark | [VIrage](https://github.com/VIrage-bench/VIrage): 0.7.3 na 0.1.0 e 1.0.0 na 0.2.0 |
-| Correções e ideias | Mandy, Coroq, Darner, Suspect, Vodka Continued e outros, citados nas [notas da versão](PATCH-NOTES.md) |
+| Correções e ideias | Mandy, Coroq, Darner, Suspect, Vodka Continued, Tequila, Beer e outros, citados nas [notas da versão](PATCH-NOTES.md) |
 
 Para compilar, veja o [guia técnico](docs/guia-tecnico.md). Código aberto sob a [GPL-3.0-or-later](LICENSE).
 

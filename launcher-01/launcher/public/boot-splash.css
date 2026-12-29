@@ -1,0 +1,59 @@
+/* The screen while the launcher loads, then the light of a television being turned on (opening.ts). */
+html, body {
+  margin: 0;
+  background: #000;
+}
+
+.boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow: hidden;
+  background: #000;
+}
+
+.boot-splash.on { background: none; }
+.boot-splash i { display: none; }
+.boot-splash.on i { display: block; position: absolute; }
+
+.boot-splash .lines {
+  inset: 0;
+  background:
+    repeating-linear-gradient(0deg, rgb(0 0 0 / 34%) 0 1.5px, transparent 1.5px 4px),
+    radial-gradient(ellipse at 50% 62%, transparent 55%, rgb(0 0 0 / 55%));
+  animation: tv-lines 1.9s both;
+}
+:root[data-theme='nordeste'] .boot-splash { --beam: #c9fff0; --beam-far: #4fd8c4; }
+.boot-splash .flash { inset: 0; background: #eafff8; animation: tv-flash 1.9s both; }
+.boot-splash .beam {
+  inset-inline: 0;
+  top: calc(var(--sea) - 2px);
+  height: 4px;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 0 14px 4px var(--beam, #ffe2b0), 0 0 60px 14px var(--beam-far, #ff8a5e);
+  animation: tv-beam 1.9s both;
+}
+
+@keyframes tv-beam {
+  0% { inset-inline: 50%; opacity: 0; }
+  5% { inset-inline: calc(50% - 5px); opacity: 1; }
+  10% { inset-inline: calc(50% - 5px); animation-timing-function: cubic-bezier(0.7, 0, 0.2, 1); }
+  25%, 31% { inset-inline: 0; opacity: 1; }
+  40%, 100% { inset-inline: 0; opacity: 0; }
+}
+@keyframes tv-flash {
+  0%, 27% {
+    opacity: 0.22;
+    clip-path: inset(var(--sea) 0 calc(100% - var(--sea)) 0);
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  46% { opacity: 0.05; clip-path: inset(0); }
+  58%, 100% { opacity: 0; clip-path: inset(0); }
+}
+@keyframes tv-lines {
+  0%, 27% { opacity: 0; }
+  34% { opacity: 1; }
+  55% { opacity: 0.8; }
+  100% { opacity: 0; }
+}

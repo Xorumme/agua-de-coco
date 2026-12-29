@@ -1,0 +1,24 @@
+.onboarding-card { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 980px; container-type: inline-size; }
+.setup-steps { margin: 0; padding: 0; list-style: none; }
+.setup-step { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 16px; padding-block: 17px; border-bottom: 1px solid var(--line); }
+.step-num { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--surface); color: var(--fg-muted); font-weight: 750; }
+.setup-step.now .step-num { background: var(--accent); color: var(--accent-fg); }
+.setup-step.done .step-num { color: var(--ok); }
+.step-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.step-copy strong { font-size: 16px; font-weight: 650; }
+.step-copy small { color: var(--fg-muted); font-size: 14px; line-height: 1.4; }
+.step-copy .bad, .runner-setup .bad { color: var(--danger); }
+.setup-step.later strong { color: var(--fg-muted); }
+.setup-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 280px; }
+#setup-shader-recovery { display: grid; gap: 4px; }
+.setup-pc-note { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 13px 18px; border-radius: var(--card); background: var(--panel); color: var(--fg-muted); }
+.setup-pc-note > span { flex: 1 1 160px; overflow-wrap: anywhere; }
+@container (max-width: 520px) {
+  .setup-step { grid-template-columns: 34px minmax(0, 1fr); gap: 8px 14px; }
+  .setup-actions { grid-column: 2; justify-content: flex-start; max-width: none; }
+}
+.runner-setup { display: grid; gap: 10px; min-width: 0; padding-block: 12px; overflow-wrap: anywhere; }
+:is(.runner-setup, .runner-pins) summary { color: var(--fg-muted); }
+.runner-pins { padding-block: 12px; }
+.import-review { max-width: 540px; margin: auto; padding: 32px; overflow-wrap: anywhere; }
+.import-review p { margin-block: 14px; }

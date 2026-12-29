@@ -135,7 +135,7 @@ pub struct Calls {
     pub requested_bytes: usize,
     /// `tex_mip_slot_push_free_q(texinfo)`.
     pub push_free: usize,
-    /// `tex_desc_to_d3d_desc_thunk(out, rage_tex_desc, bind, allow swizzle)`:
+    /// `tex_desc_to_d3d_desc_thunk(out, title_tex_desc, bind, allow swizzle)`:
     /// the console's 56-byte resource description.
     pub d3d_desc: usize,
     /// `desc_view_pool_alloc_thunk(&slot)`.
@@ -174,7 +174,7 @@ pub struct Calls {
     pub needs_state_track: usize,
     /// `tex_alloc_state_track(texture, levels, slices, bind)`.
     pub alloc_state_track: usize,
-    /// `tex_desc_plain_size_q(rage_tex_desc) -> bytes`: every level's bytes,
+    /// `tex_desc_plain_size_q(title_tex_desc) -> bytes`: every level's bytes,
     /// times the slices.
     pub plain_size: usize,
     /// `tex_create_d3d_resource(texture, placement) -> bool`.
@@ -197,7 +197,7 @@ pub struct Calls {
     /// `array_ptr_reserve_q(array, count)`: {+0 capacity, +4 count, +8 items}.
     pub array_reserve: usize,
     /// The plain image's measures at a level: `tex_level_row_pitch_q(width,
-    /// format, level)`, `tex_level_slice_pitch_q(rage_tex_desc, level)`,
+    /// format, level)`, `tex_level_slice_pitch_q(title_tex_desc, level)`,
     /// `tex_level_extent_aligned_q(extent, format, level)`,
     /// `tex_level_depth_q(depth, dimension, level)`.
     pub row_pitch: usize,
@@ -224,6 +224,10 @@ pub struct Globals {
     pub jobs_pending: usize,
     pub jobs_reading: usize,
     pub jobs_reading_tail: usize,
+    /// Monotonic render-frame counter (`u32`), compared against `job + 0x88`
+    /// at the top of the pending-jobs drain loop (`0x4fd22d0`) when called
+    /// from the per-frame render tick (`param_1 == 0`).
+    pub render_frame: usize,
     /// `word_14A943AB8`: a texture is tracked (has a resource object of
     /// its own) when its +0x12 minus 1 is below this u16.
     pub tracked: usize,
@@ -430,6 +434,7 @@ const MIPS: &[Mips] = &[Mips {
         jobs_pending: 0x9C3_D808,
         jobs_reading: 0x9C3_D818,
         jobs_reading_tail: 0x9C3_D820,
+        render_frame: 0xA94_37AC,
         tracked: 0xA94_3AB8,
         readback_done: 0x8D4_2B44,
         readback_dict: 0x8D4_2B40,
@@ -450,5 +455,6 @@ const MIPS: &[Mips] = &[Mips {
 
 /// The table of the build with this BLAKE3 hash, if we have one for it.
 pub fn mips(blake3_hex: &str) -> Option<&'static Mips> {
-    MIPS.iter().find(|m| m.blake3.eq_ignore_ascii_case(blake3_hex))
+    let key = crate::canonical_blake3(blake3_hex);
+    MIPS.iter().find(|m| m.blake3.eq_ignore_ascii_case(key))
 }

@@ -1,0 +1,31 @@
+.mods-page { min-width: 0; }
+.mod-profile-buttons, .mod-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 10px 6px; }
+.mod-profile-buttons .btn { overflow-wrap: anywhere; }
+.mod-profile-buttons .btn[aria-pressed='true'] { background: var(--fg); color: var(--bg); font-weight: 700; }
+.mod-row, .mod-folder { display: flex; align-items: center; justify-content: space-between; gap: 6px 20px; min-height: 58px; padding: 11px 0; border-bottom: 1px solid var(--line); font-weight: 550; font-size: 16px; line-height: 1.35; }
+.mod-row { cursor: pointer; }
+.mod-row:has(input:disabled) { cursor: default; }
+.mod-row > span:first-child, .mod-path { min-width: 0; overflow-wrap: anywhere; }
+.mod-path, .mod-row small { display: block; color: var(--fg-muted); font-size: 14px; }
+.page-head .mod-row { min-height: 0; padding: 0; border: 0; }
+.mod-group + .mod-group { margin-top: 20px; }
+.mod-group.is-off .mod-row { opacity: 0.55; }
+.mod-entry { min-width: 0; border-bottom: 1px solid var(--line); }
+.mod-entry .mod-row { border: 0; }
+.mod-source { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding-bottom: 11px; overflow-wrap: anywhere; }
+.mod-source .btn.ghost { min-height: 0; padding: 3px 0; }
+.mod-source .btn.ghost:hover:enabled { background: none; color: var(--accent); }
+.mod-source .mod-failure { color: var(--warn); }
+.mod-source .mod-current { color: var(--ok); }
+.mod-folder { flex-wrap: wrap; }
+.mod-folder > div:first-child { flex: 1 1 200px; min-width: 0; }
+.mod-folder > .mod-buttons { flex: none; margin: 0; }
+.mod-folder:last-child { border: 0; }
+.mod-folder p, .mod-note { color: var(--fg-muted); font-size: 14px; font-weight: 500; }
+.mod-note { padding-block: 12px; }
+.mod-warning { margin-bottom: 12px; padding: 13px 18px; border-radius: var(--card); background: var(--panel); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent); overflow-wrap: anywhere; }
+.mods-page .side-card > .btn { width: 100%; }
+.mods-page .side-card > p, .mod-manual > p { margin-top: 10px; }
+.mods-page .side-card .mod-buttons { margin-block: 16px 12px; }
+.mods-page .side-card .mod-buttons .btn { flex: 1 1 auto; }
+.mod-manual summary { color: var(--fg-muted); }

@@ -1,0 +1,215 @@
+use super::*;
+use serde_json::{json, to_value};
+
+#[test]
+#[cfg(windows)]
+fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
+    let expected = [
+        ("agility", "D3D12", "archive", "D3D12Core.dll LICENSE.txt"),
+        ("sdl", "", "archive", "SDL3.dll sdl3-license.txt"),
+        ("directstorage", "directstorage", "archive", "dstorage.dll dstoragecore.dll LICENSE.txt"),
+        ("dlss", "dlss", "files", "nvngx_dlss.dll"),
+        ("dlss-rr", "dlss", "files", "nvngx_dlssd.dll"),
+        ("dlss-latewarp", "dlss", "files", "nvngx_latewarp.dll"),
+        ("dlss-nr", "dlss", "pinned", "nvngx_dlssnr.dll"),
+        (
+            "streamline",
+            "streamline",
+            "pinned",
+            "sl.interposer.dll sl.common.dll sl.dlss.dll sl.dlss_d.dll sl.dlss_g.dll sl.reflex.dll sl.pcl.dll nvngx_dlssg.dll",
+        ),
+    ];
+    let temp = tempfile::tempdir().unwrap();
+    let missing = list(None);
+    assert_eq!(
+        to_value(&missing).unwrap(),
+        to_value(list(Some(temp.path()))).unwrap()
+    );
+    assert_eq!(missing.len(), expected.len());
+    assert_eq!(PACKAGES.len(), expected.len());
+    let valid_hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    for (item, (id, folder, policy, names)) in missing.iter().zip(expected) {
+        assert_eq!((item.id, item.folder), (id, folder));
+        assert_eq!(to_value(item.status).unwrap(), "Missing");
+        assert_eq!(item.missing, names.split_whitespace().collect::<Vec<_>>());
+        assert!(item.mismatched.is_empty());
+
+        let package = lookup(id).unwrap();
+        assert_eq!((package.id, package.folder), (id, folder));
+        let (url, source) = match package.source {
+            Source::Files { base } => (base, "files"),
+            Source::Archive { url, pin: None } => (url, "archive"),
+            Source::Archive {
+                url,
+                pin: Some(pin),
+            } => {
+                assert!(valid_hash(pin), "{id}");
+                (url, "pinned")
+            }
+        };
+        assert!(url.starts_with("https://"));
+        assert_eq!(source, policy, "{id}");
+        for member in package.members {
+            assert!(valid_hash(member.sha256), "{id}/{}", member.name);
+            assert_eq!(member.in_archive.is_empty(), policy == "files");
+        }
+    }
+    for id in ["", "all", "SDL", "sdl ", "../sdl", "unknown", "fsr", "xess", "mfg", "dlss-int8", "dlss-nr-compat"] {
+        assert!(lookup(id).is_err(), "{id}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn nr_is_explicit_only_and_has_its_own_limits() {
+    let signed = lookup("dlss-nr").unwrap();
+    assert_eq!(
+        signed.members[0].in_archive,
+        "OptiScaler/streamline/nvngx_dlssnr.dll"
+    );
+    assert!(bulk_packages().any(|p| p.id == "dlss"));
+    for package in [signed] {
+        assert!(!bulk_packages().any(|p| p.id == package.id));
+        assert_eq!(package.download_limit(), 745_405_590);
+        assert!(package.members[0].size_limit() >= 276_162_560);
+        let temp = tempfile::tempdir().unwrap();
+        let (dir, _guard) = prepare_dir(temp.path(), package).unwrap();
+        assert!(fs::rename(&dir, temp.path().join("moved")).is_err());
+        let error = extract(std::io::Cursor::new(b"changed"), &dir, package, None)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("SHA-256 mismatch"));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let fixture = NamedTempFile::new_in(&dir).unwrap();
+        commit(&dir, vec![(&package.members[0], fixture)], None).unwrap();
+    }
+    let other = lookup("dlss").unwrap();
+    assert_eq!(other.download_limit(), MAX_DOWNLOAD);
+    assert_eq!(other.members[0].size_limit(), MAX_MEMBER);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "set VODKA_TEST_NR_ARCHIVE to the pinned standalone ZIP for an offline extraction check"]
+fn nr_archive_installs_only_the_selected_dll() {
+    let zip = std::env::var_os("VODKA_TEST_NR_ARCHIVE").unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let package = lookup("dlss-nr").unwrap();
+    let (dir, _guard) = prepare_dir(root, package).unwrap();
+    let staged = extract(File::open(&zip).unwrap(), &dir, package, None).unwrap();
+    commit(&dir, staged, None).unwrap();
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    assert!(status(root, package).status == State::Verified);
+}
+
+#[test]
+fn missing_takes_precedence_over_mismatched_and_only_matching_content_is_verified() {
+    const HASH: &str = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+    const MEMBERS: &[Member] = &[
+        Member::new("a.dll", "", HASH),
+        Member::new("b.dll", "", HASH),
+    ];
+    let package = Package {
+        id: "test",
+        title: "Fixture",
+        detail: "Test files",
+        folder: "runtime",
+        source: Source::Files { base: "" },
+        members: MEMBERS,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dir = root.join("runtime");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("a.dll"), "wrong").unwrap();
+    let read = || to_value(status(root, &package)).unwrap();
+    assert_eq!(
+        read(),
+        json!({
+            "id": "test", "title": "Fixture", "detail": "Test files", "folder": "runtime",
+            "status": "Missing", "missing": ["b.dll"], "mismatched": ["a.dll"]
+        })
+    );
+    fs::write(dir.join("b.dll"), "abc").unwrap();
+    let installed = read();
+    assert_eq!(installed["status"], "Installed");
+    assert_eq!(installed["missing"], json!([]));
+    assert_eq!(installed["mismatched"], json!(["a.dll"]));
+    fs::write(dir.join("a.dll"), "abc").unwrap();
+    let verified = read();
+    assert_eq!(verified["status"], "Verified");
+    assert_eq!(verified["mismatched"], json!([]));
+}
+
+#[test]
+fn only_an_explicit_install_repairs_a_mismatched_package() {
+    for (state, explicit, bulk) in [
+        (State::Missing, true, true),
+        (State::Installed, true, false),
+        (State::Verified, false, false),
+    ] {
+        assert_eq!(state.needs_explicit_install(), explicit);
+        assert_eq!(state.needs_bulk_install(), bulk);
+    }
+}
+
+#[test]
+fn runtime_progress_payload() {
+    for total in [None, Some(300)] {
+        let progress = Progress {
+            id: "agility",
+            message: "Verifying archive files",
+            bytes: 200,
+            total,
+        };
+        assert_eq!(
+            to_value(progress).unwrap(),
+            json!({
+                "id": "agility", "message": "Verifying archive files", "bytes": 200, "total": total
+            })
+        );
+    }
+}
+
+#[cfg(target_os="linux")]
+#[test]
+fn linux_runtime_catalog_and_direct_lookup_exclude_agility(){
+ assert!(lookup("agility").is_err());
+ assert!(!list(None).iter().any(|p|p.id=="agility"));
+ assert!(lookup("sdl").is_ok());
+}
+
+#[test]
+fn folder_actions_resolve_only_known_components_within_the_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    assert_eq!(component_dir(root, None).unwrap(), root);
+    assert_eq!(component_dir(root, Some("sdl")).unwrap(), root);
+    assert_eq!(component_dir(root, Some("dlss")).unwrap(), root);
+    assert!(component_dir(root, Some("../data")).is_err());
+    fs::create_dir(root.join("dlss")).unwrap();
+    assert_eq!(component_dir(root, Some("dlss")).unwrap(), root.join("dlss"));
+    #[cfg(target_os = "linux")]
+    {
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path(), root.join("fsr")).unwrap();
+        assert!(component_dir(root, Some("fsr")).is_err());
+        assert!(component_dir(root, Some("agility")).is_err());
+    }
+}
+
+#[test]
+#[ignore = "set COCO_TEST_ARCHIVES to a folder with the DirectStorage package (dstorage.nupkg) and the Streamline SDK (streamline.zip) as downloaded"]
+fn the_downloads_of_the_new_engine_hold_every_pinned_file() {
+    let dir = PathBuf::from(std::env::var_os("COCO_TEST_ARCHIVES").unwrap());
+    for (id, file) in [("directstorage", "dstorage.nupkg"), ("streamline", "streamline.zip")] {
+        let package = lookup(id).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let staged = extract(File::open(dir.join(file)).unwrap(), temp.path(), package, None).unwrap();
+        assert_eq!(staged.len(), package.members.len(), "{id}");
+        commit(&temp.path().join(package.folder), staged, None).unwrap();
+        assert_eq!(to_value(status(temp.path(), package).status).unwrap(), "Verified", "{id}");
+    }
+}

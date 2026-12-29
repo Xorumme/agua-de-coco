@@ -1,29 +1,35 @@
 //! Recover structured fast-skip branches around expensive private lighting,
 //! shadow, and material dependency cones feeding one or more `Select` ops.
 //!
-//! Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1).
+//! Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1) and vodka-upstream.
 //!
 //! Supports:
 //! - Statically wave-uniform predicates (`CondBr(cond, ...)`), merging via
 //!   direct `Phi([(taken, arm), (bypass, pre)])`.
 //! - Spatially coherent per-lane predicates (`LARP_WAVE_FAST_SKIP`, default on
-//!   for compute; `LARP_PIXEL_WAVE_SKIP=1` opt-in for derivative-free pixel
-//!   regions): emits `dx.op.waveAnyTrue(113, pred)` so an entire Wave32 skips
-//!   heavy texture/buffer/ALU evaluation when no active lane needs it, while
-//!   preserving exact per-lane `Select(cond, t, f)` inside `arm` when mixed
-//!   lanes are active.
-//! - Natural-loop interior blocks (`LARP_LOOP_LIGHTING_GATES`, default on),
-//!   preserving loop headers, backedges, and self-loop PHIs cleanly.
+//!   for compute on NVIDIA/non-AMD; `LARP_PIXEL_WAVE_SKIP=1` opt-in for
+//!   uniform-only pixel regions): emits `dx.op.waveAnyTrue(113, pred)` so an
+//!   entire Wave32 skips heavy texture/buffer/ALU evaluation when no active
+//!   lane needs it, while preserving exact per-lane `Select(cond, t, f)`
+//!   inside `arm` when mixed lanes are active.
+//! - Natural-loop interior blocks (`LARP_LOOP_LIGHTING_GATES`, default on on
+//!   NVIDIA/non-AMD), preserving loop headers, backedges, and self-loop PHIs.
 //!
 //! Safety invariants:
 //! - Only pure ALU/math intrinsics and explicit-LOD read-only resource loads
 //!   move into the gated arm.
-//! - Implicit-LOD `Sample`/`SampleBias`/`SampleCmp`, derivatives, quad ops,
-//!   wave ops, UAV/memory stores, atomics, barriers, and `discard` are never
-//!   moved and act as hard collection fences.
+//! - Implicit-LOD `Sample`/`SampleBias`/`SampleCmp`/`SampleGrad`/`CalculateLOD`,
+//!   derivatives (`DerivCoarseX/Y`, `DerivFineX/Y`), quad ops, wave ops,
+//!   UAV/memory stores, atomics, barriers, and `discard` are never moved and
+//!   act as hard collection fences.
+//! - Pixel stages NEVER emit dynamic `waveAnyTrue` fast-skip branches because
+//!   `waveAnyTrue` excludes helper lanes that downstream derivatives may read.
 
+use crate::det::HashMap;
+
+use super::Scope;
 use super::{
-    Attr, Bin, Effect, FxHashMap, Inst, Module, Op, Term, TypeDef, V, for_each_operand, successors,
+    Attr, Bin, Effect, Inst, Module, Op, Term, TypeDef, V, for_each_operand, successors,
 };
 
 /// Weighted cost thresholds for hoisting a private dependency cone into a branch.
@@ -54,64 +60,27 @@ struct ConeStats {
     insts: usize,
 }
 
-pub(crate) fn lighting_gates_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        // Explicit `LARP_LIGHTING_GATES=0`/`off`/`false` disables all gating.
-        // Default on when `LARP_LIGHTING_GATES` is unset or `1`/`on`, or when
-        // `LARP_WAVE_FAST_SKIP` is enabled.
-        match std::env::var("LARP_LIGHTING_GATES").ok().as_deref().map(str::trim) {
-            Some(v) if v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") => {
-                false
-            }
-            Some(_) => true,
-            None => wave_fast_skip_enabled(),
-        }
-    })
-}
-
-pub(crate) fn wave_fast_skip_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::emit::lower::env_switch_on("LARP_WAVE_FAST_SKIP"))
-}
-
-pub(crate) fn loop_lighting_gates_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::emit::lower::env_switch_on("LARP_LOOP_LIGHTING_GATES"))
-}
-
-pub(crate) fn pixel_wave_skip_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_PIXEL_WAVE_SKIP")
-            .ok()
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
-    })
-}
-
 impl Module {
-    pub(crate) fn guard_material_work(&mut self) {
-        if !lighting_gates_enabled()
+    pub(crate) fn guard_material_work(&mut self) -> usize {
+        if !crate::emit::lighting_gates_enabled()
             || self.blocks.is_empty()
             || self.blocks.len() > MAX_BLOCKS_FOR_GATING
         {
-            return;
+            return 0;
         }
-        if self.pixel_stage && !pixel_wave_skip_enabled() {
-            return;
+        if self.pixel && !crate::emit::pixel_wave_skip_enabled() {
+            return 0;
         }
         // `dx.op.waveAnyTrue` excludes pixel helper lanes, which can corrupt
         // downstream screen-space derivatives or quad ops; disallow dynamic
-        // wave skipping in pixel stages until helper-independent demand is proven.
-        let allow_wave_skip = wave_fast_skip_enabled() && !self.pixel_stage;
-        let allow_loops = loop_lighting_gates_enabled();
-        let uniform_strict = self.wave_uniform_mode() == (true, true);
-        if !uniform_strict && !allow_wave_skip {
-            return;
+        // wave skipping in pixel stages unconditionally.
+        let allow_wave_skip = crate::emit::wave_fast_skip_enabled() && !self.pixel;
+        let allow_loops = crate::emit::loop_lighting_gates_enabled();
+        let allow_uniform = crate::emit::host_nvidia();
+        if !allow_uniform && !allow_wave_skip {
+            return 0;
         }
-        self.guard_material_work_with(uniform_strict, allow_wave_skip, allow_loops);
+        self.guard_material_work_with(allow_uniform, allow_wave_skip, allow_loops)
     }
 
     pub(crate) fn guard_material_work_with(
@@ -119,15 +88,25 @@ impl Module {
         allow_uniform: bool,
         allow_wave_skip: bool,
         allow_loops: bool,
-    ) {
-        let allow_wave_skip = allow_wave_skip && !self.pixel_stage;
+    ) -> usize {
+        // Hard quad-lane safety invariant: pixel stages never use dynamic `waveAnyTrue`.
+        let allow_wave_skip = allow_wave_skip && !self.pixel;
         if (!allow_uniform && !allow_wave_skip)
             || self.blocks.is_empty()
             || self.blocks.len() > MAX_BLOCKS_FOR_GATING
         {
-            return;
+            return 0;
         }
-        let facts = self.wave_uniformity();
+        let ua = self.uniform_analysis(Scope::plain());
+        let allow_uniform = allow_uniform && ua.reducible();
+        if !allow_uniform && !allow_wave_skip {
+            return 0;
+        }
+        let in_loop = if allow_loops {
+            Vec::new()
+        } else {
+            self.natural_loop_blocks()
+        };
         let effects = self.effects();
         let mut uses = vec![0usize; self.insts.len()];
         for block in &self.blocks {
@@ -143,13 +122,14 @@ impl Module {
             }
         }
 
+        let mut inserted = 0usize;
         let mut remaining = MAX_GATES_PER_SHADER;
         let orig_blocks = self.blocks.len();
         for b in 0..orig_blocks {
             if remaining == 0 {
                 break;
             }
-            if (!allow_loops && !facts.loops_of[b].is_empty()) || self.blocks[b].term.is_none() {
+            if (!allow_loops && in_loop[b]) || self.blocks[b].term.is_none() {
                 continue;
             }
             let body = &self.blocks[b].body;
@@ -174,7 +154,7 @@ impl Module {
                     )
                 });
                 if types_ok {
-                    let is_uniform = allow_uniform && facts.at(cond, b);
+                    let is_uniform = allow_uniform && ua.is_wave_at(cond, b);
                     if is_uniform || allow_wave_skip {
                         let dynamic_uniform = !is_uniform;
                         for take_true in [true, false] {
@@ -182,6 +162,7 @@ impl Module {
                                 body,
                                 start,
                                 end,
+                                cond,
                                 take_true,
                                 dynamic_uniform,
                                 &uses,
@@ -207,17 +188,89 @@ impl Module {
                 start = end;
             }
             if let Some((_, gate)) = best {
-                self.split_material_arm(b, gate);
+                self.split_material_arm(b, gate, &mut uses);
                 remaining -= 1;
+                inserted += 1;
             }
         }
+        inserted
+    }
+
+    fn natural_loop_blocks(&self) -> Vec<bool> {
+        let nb = self.blocks.len();
+        let mut inside = vec![false; nb];
+        let tree = self.dominator_tree();
+        let mut work = Vec::new();
+        for &h in &tree.order {
+            let tails: Vec<usize> = tree.preds[h]
+                .iter()
+                .copied()
+                .filter(|&p| p < nb && Self::dominates(&tree.idom, h, p))
+                .collect();
+            if tails.is_empty() {
+                continue;
+            }
+            let mut seen = vec![false; nb];
+            seen[h] = true;
+            inside[h] = true;
+            work.clear();
+            for t in tails {
+                if !seen[t] {
+                    seen[t] = true;
+                    inside[t] = true;
+                    work.push(t);
+                }
+            }
+            while let Some(b) = work.pop() {
+                for &q in &tree.preds[b] {
+                    if q < nb && !seen[q] {
+                        seen[q] = true;
+                        inside[q] = true;
+                        work.push(q);
+                    }
+                }
+            }
+        }
+        inside
+    }
+
+    /// Explicitly identifies any implicit-derivative, quad-neighbour, or
+    /// wave-lane operation that must NEVER be hoisted across control flow.
+    fn is_implicit_derivative_or_neighbour_op(&self, id: u32, effects: &[Effect]) -> bool {
+        if matches!(self.class(effects, id), Effect::Writes | Effect::Lanes) {
+            return true;
+        }
+        let Op::Call(f, args) = &self.insts[id as usize].op else {
+            return false;
+        };
+        let name = self.func_name(*f);
+        if name.starts_with("dx.op.sample.")
+            || name.starts_with("dx.op.sampleBias.")
+            || name.starts_with("dx.op.sampleCmp.")
+            || name.starts_with("dx.op.sampleGrad.")
+            || name.starts_with("dx.op.calculateLOD.")
+            || name.starts_with("dx.op.deriv")
+            || name.starts_with("dx.op.quad")
+            || name.starts_with("dx.op.wave")
+        {
+            return true;
+        }
+        if name == "dx.op.unary.f32" {
+            let code = args.first().and_then(|&v| self.int_k(v)).map(|(_, k)| k);
+            // DXIL unary.f32 opcodes 83..=86 are screen-space derivatives
+            // (DerivCoarseX/Y, DerivFineX/Y); never hoist across control flow.
+            if matches!(code, Some(83..=86)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Returns `(cost, is_tex, is_mem)` if `id` is a side-effect-free,
     /// derivative-free, wave-independent operation safe to move into a
     /// guarded branch arm. Returns `None` for any disallowed operation.
     fn safe_speculative_op(&self, id: u32, effects: &[Effect]) -> Option<(u32, bool, bool)> {
-        if matches!(self.class(effects, id), Effect::Writes | Effect::Lanes) {
+        if self.is_implicit_derivative_or_neighbour_op(id, effects) {
             return None;
         }
         match &self.insts[id as usize].op {
@@ -226,7 +279,7 @@ impl Module {
                 Some((1, false, false))
             }
             Op::Call(f, args) => {
-                let name = self.funcs[*f as usize].name.as_str();
+                let name = self.func_name(*f);
                 if self.material_read(id).is_some()
                     || name.starts_with("dx.op.textureLoad.")
                     || name.starts_with("dx.op.sampleLevel.")
@@ -265,8 +318,6 @@ impl Module {
                 }
                 if name == "dx.op.unary.f32" {
                     let code = args.first().and_then(|&v| self.int_k(v)).map(|(_, k)| k);
-                    // DXIL unary.f32 opcodes 83..=86 are screen-space derivatives
-                    // (DerivCoarseX/Y, DerivFineX/Y); never hoist across control flow.
                     if matches!(code, Some(83..=86)) {
                         return None;
                     }
@@ -300,12 +351,13 @@ impl Module {
         body: &[u32],
         start: usize,
         end: usize,
+        cond: V,
         take_true: bool,
         dynamic_uniform: bool,
         uses: &[usize],
         effects: &[Effect],
     ) -> Option<(Vec<u32>, ConeStats)> {
-        let mut needed: FxHashMap<u32, usize> = FxHashMap::default();
+        let mut needed: HashMap<u32, usize> = HashMap::default();
         for &id in &body[start..end] {
             let Op::Select(_, t, f) = self.insts[id as usize].op else {
                 return None;
@@ -336,6 +388,10 @@ impl Module {
                 // barriers, wave ops, derivatives, or unknown calls.
                 break;
             };
+            // Condition stays in the pre-block `b` for CondBr / waveAnyTrue.
+            if V::Inst(id) == cond {
+                continue;
+            }
             // Only move instructions whose EVERY user in the entire function is
             // already inside this private arm (external uses pin the def in `b`).
             if needed.get(&id) != Some(&uses[id as usize]) {
@@ -373,7 +429,7 @@ impl Module {
         Some((moved, stats))
     }
 
-    fn split_material_arm(&mut self, b: usize, gate: Gate) {
+    fn split_material_arm(&mut self, b: usize, gate: Gate, uses: &mut [usize]) {
         let arm = self.new_block();
         let join = self.new_block();
         let mut body = std::mem::take(&mut self.blocks[b].body);
@@ -415,11 +471,16 @@ impl Module {
                 let not_id = self.insts.len() as u32;
                 self.insts.push(Inst {
                     ty: i1_ty,
-                    op: Op::Bin(Bin::Xor, gate.condition, true_v),
+                    op: Op::Bin(Bin::Xor, gate.condition, true_v, 0),
                 });
                 self.blocks[b].body.push(not_id);
                 V::Inst(not_id)
             };
+            if let V::Inst(ci) = gate.condition
+                && let Some(u) = uses.get_mut(ci as usize)
+            {
+                *u += 1;
+            }
             let sig = self.func_ty(i1_ty, vec![i32_ty, i1_ty]);
             self.ptr(sig);
             let V::Func(f_any) =
@@ -442,6 +503,11 @@ impl Module {
                     unreachable!()
                 };
                 let bypass = if gate.take_true { f } else { t };
+                if let V::Inst(bi) = bypass
+                    && let Some(u) = uses.get_mut(bi as usize)
+                {
+                    *u += 1;
+                }
                 let arm_sel_id = self.insts.len() as u32;
                 self.insts.push(Inst {
                     ty,
@@ -461,6 +527,7 @@ impl Module {
                 self.insts[id as usize].op = Op::Phi(vec![(taken, arm), (bypass, b)]);
             }
         }
+        self.forget_hints(|id| selects.contains(&id));
         self.blocks[join].phis = selects;
     }
 }
@@ -500,7 +567,8 @@ mod tests {
         s.m.terminate(b, Term::Ret);
 
         let before_blocks = s.m.blocks.len();
-        s.m.guard_material_work_with(false, true, true);
+        let gates = s.m.guard_material_work_with(false, true, true);
+        assert_eq!(gates, 1);
         assert_eq!(s.m.blocks.len(), before_blocks + 2, "expected arm + join blocks");
         let any_calls: usize = s.m.blocks[b]
             .body
@@ -548,7 +616,7 @@ mod tests {
         let has_not = s.m.blocks[b]
             .body
             .iter()
-            .any(|&id| matches!(s.m.insts[id as usize].op, Op::Bin(Bin::Xor, c, _) if c == cond));
+            .any(|&id| matches!(s.m.insts[id as usize].op, Op::Bin(Bin::Xor, c, _, _) if c == cond));
         assert!(has_not, "false-arm wave skip must negate cond before waveAnyTrue");
     }
 
@@ -588,11 +656,15 @@ mod tests {
         s.m.terminate(loop_b, Term::CondBr(keep, loop_b, exit_b));
         s.m.terminate(exit_b, Term::Ret);
 
+        // With allow_loops=false, loop block must NOT be split.
         let before = s.m.blocks.len();
-        s.m.guard_material_work_with(false, true, true);
+        assert_eq!(s.m.guard_material_work_with(false, true, false), 0);
+        assert_eq!(s.m.blocks.len(), before);
+
+        // With allow_loops=true, loop block splits and retargets backedge PHI cleanly.
+        assert_eq!(s.m.guard_material_work_with(false, true, true), 1);
         assert_eq!(s.m.blocks.len(), before + 2, "loop block must split when allow_loops=true");
         let join = before + 1;
-        // Self-loop backedge PHI in `loop_b` must now name `join` instead of `loop_b`.
         let Op::Phi(ref inc) = s.m.insts[iv_id as usize].op else { unreachable!() };
         assert!(inc.contains(&(zero_i, entry)));
         assert!(inc.contains(&(next_iv, join)));
@@ -654,7 +726,7 @@ mod tests {
         s.m.terminate(b, Term::Ret);
 
         // `finish()` runs `optimise`, then `guard_material_work()`, then sets `WAVE_OPS`.
-        let mut blob = s.finish();
+        let mut blob = crate::emit::with_wave_fast_skip(true, || s.finish());
         if let Some(path) = crate::emit::validator::Validator::default_path() {
             let mut v = crate::emit::validator::Validator::load(Some(&path))
                 .expect("load dxil.dll");
@@ -666,7 +738,7 @@ mod tests {
     #[test]
     fn pixel_stage_disallows_dynamic_wave_any_true_skip() {
         let mut s = crate::emit::shader::Shader::new(false);
-        s.m.pixel_stage = true;
+        s.m.set_pixel(true);
         let b = s.entry;
         let ptr_x = s.m.global("px", s.t.f32, 3);
         let ptr_o = s.m.global("po", s.t.f32, 3);
@@ -714,5 +786,118 @@ mod tests {
         let before = s.m.blocks.len();
         s.m.guard_material_work_with(false, true, true);
         assert_eq!(s.m.blocks.len(), before, "derivative opcodes 83..=86 must never move into a gate");
+    }
+
+    #[test]
+    fn implicit_sample_and_quad_ops_block_hoisting_into_gate() {
+        // 1. Implicit-LOD dx.op.sample.f32 must act as a hard non-movable fence.
+        {
+            let mut s = crate::emit::shader::Shader::new(false);
+            let b = s.entry;
+            let ptr_x = s.m.global("sx", s.t.f32, 3);
+            let ptr_o = s.m.global("so", s.t.f32, 3);
+            let lane = s.op(b, "waveGetLaneIndex", Attr::ReadNone, s.t.i32, 111, &[]);
+            let zero_i = s.m.i32(0);
+            let cond = s.m.cmp(b, pred::NE, lane, zero_i);
+            let x = s.m.load(b, ptr_x);
+            let one = s.m.f32(1.0f32.to_bits());
+            let mut acc = x;
+            for _ in 0..18 {
+                acc = s.op(b, "tertiary.f32", Attr::ReadNone, s.t.f32, 46, &[acc, x, one]);
+            }
+            let samp = s.op(b, "sample.f32", Attr::ReadOnly, s.t.f32, 60, &[acc]);
+            let zero_f = s.m.f32(0.0f32.to_bits());
+            let sel = s.m.select(b, cond, samp, zero_f);
+            s.m.store(b, ptr_o, sel);
+            s.m.terminate(b, Term::Ret);
+
+            let before = s.m.blocks.len();
+            assert_eq!(s.m.guard_material_work_with(false, true, true), 0);
+            assert_eq!(s.m.blocks.len(), before, "implicit dx.op.sample.* must never move into a gate");
+        }
+        // 2. Quad op dx.op.quadReadLaneAt.i32 must act as a hard non-movable fence.
+        {
+            let mut s = crate::emit::shader::Shader::new(false);
+            let b = s.entry;
+            let ptr_x = s.m.global("qx", s.t.f32, 3);
+            let ptr_o = s.m.global("qo", s.t.f32, 3);
+            let lane = s.op(b, "waveGetLaneIndex", Attr::ReadNone, s.t.i32, 111, &[]);
+            let zero_i = s.m.i32(0);
+            let cond = s.m.cmp(b, pred::NE, lane, zero_i);
+            let x = s.m.load(b, ptr_x);
+            let one = s.m.f32(1.0f32.to_bits());
+            let mut acc = x;
+            for _ in 0..18 {
+                acc = s.op(b, "tertiary.f32", Attr::ReadNone, s.t.f32, 46, &[acc, x, one]);
+            }
+            let bits = s.m.cast(b, super::super::Cast::Bitcast, acc, s.t.i32);
+            let ql = s.op(b, "quadReadLaneAt.i32", Attr::ReadOnly, s.t.i32, 122, &[bits, zero_i]);
+            let qf = s.m.cast(b, super::super::Cast::Bitcast, ql, s.t.f32);
+            let zero_f = s.m.f32(0.0f32.to_bits());
+            let sel = s.m.select(b, cond, qf, zero_f);
+            s.m.store(b, ptr_o, sel);
+            s.m.terminate(b, Term::Ret);
+
+            let before = s.m.blocks.len();
+            assert_eq!(s.m.guard_material_work_with(false, true, true), 0);
+            assert_eq!(s.m.blocks.len(), before, "quadReadLaneAt must never move into a gate");
+        }
+    }
+
+    fn gated_legacy_guards(per_lane: bool) -> (crate::emit::shader::Shader, [u32; 2]) {
+        let mut s = crate::emit::shader::Shader::new(false);
+        let b = s.entry;
+        let ptr_c = s.m.global("hc", s.t.i32, 3);
+        let ptr_x = s.m.global("hx", s.t.f32, 3);
+        let ptr_o0 = s.m.global("ho0", s.t.f32, 3);
+        let ptr_o1 = s.m.global("ho1", s.t.f32, 3);
+        let mut gate = s.m.load(b, ptr_c);
+        if per_lane {
+            let lane = s.op(b, "waveGetLaneIndex", Attr::ReadNone, s.t.i32, 111, &[]);
+            gate = s.m.bin(b, Bin::Add, gate, lane);
+        }
+        let x = s.m.load(b, ptr_x);
+        let zero_i = s.m.i32(0);
+        let cond = s.m.cmp(b, pred::NE, gate, zero_i);
+        let one = s.m.f32(1.0f32.to_bits());
+        let mut acc = x;
+        for _ in 0..16 {
+            acc = s.op(b, "tertiary.f32", Attr::ReadNone, s.t.f32, 46, &[acc, x, one]);
+        }
+        let r0 = s.op(b, "unary.f32", Attr::ReadNone, s.t.f32, 24, &[acc]);
+        let r1 = s.m.bin(b, Bin::Mul, acc, one);
+        let zero_f = s.m.f32(0.0f32.to_bits());
+        let sel0 = s.m.select(b, cond, r0, zero_f);
+        let sel1 = s.m.select(b, cond, r1, zero_f);
+        s.m.mark_legacy_mul_guard(sel0);
+        s.m.mark_legacy_mul_guard(sel1);
+        s.m.store(b, ptr_o0, sel0);
+        s.m.store(b, ptr_o1, sel1);
+        s.m.terminate(b, Term::Ret);
+        let (V::Inst(g0), V::Inst(g1)) = (sel0, sel1) else {
+            unreachable!()
+        };
+        s.m.legacy_mul_sites.insert(g1);
+        (s, [g0, g1])
+    }
+
+    fn assert_gate_forgets_hints(per_lane: bool) {
+        let (mut s, guards) = gated_legacy_guards(per_lane);
+        assert_eq!(s.m.verify(), Ok(()));
+        assert_eq!(s.m.guard_material_work_with(!per_lane, per_lane, true), 1);
+        assert!(guards.iter().all(|&g| matches!(s.m.insts[g as usize].op, Op::Phi(_))));
+        assert!(s.m.legacy_mul_guards.is_empty());
+        assert!(s.m.legacy_mul_sites.is_empty());
+        assert_eq!(s.m.verify(), Ok(()));
+    }
+
+    #[test]
+    fn wave_skip_gate_forgets_the_hints_of_selects_it_turns_into_phis() {
+        assert_gate_forgets_hints(true);
+    }
+
+    #[test]
+    fn uniform_gate_forgets_the_hints_of_selects_it_turns_into_phis() {
+        assert_gate_forgets_hints(false);
     }
 }
