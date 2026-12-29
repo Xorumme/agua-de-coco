@@ -8,10 +8,6 @@
 
 O **Agua de Coco** é um port de GTA VI para Windows, feito para jogar em 4K HDR com ray tracing em placas NVIDIA RTX. Ele roda a versão de Xbox Series que você já tem, com launcher, menu e conquistas em português.
 
-> *"Vodka ou água de coco, pra mim tanto faz."*
->
-> O projeto nasceu a partir do port **Vodka**, e o Naldo Benny já tinha deixado o nome pronto. Ficamos com a água de coco.
-
 <div align="center">
 <img src="docs/imagens/launcher.png" alt="Tela inicial do launcher: fim de tarde no Rio de Janeiro, botão Jogar, ajustes de imagem e conquistas" width="820">
 </div>
@@ -90,7 +86,6 @@ O tom é leve, a medição não. Estes são os números do desenvolvimento da 0.
 | Launcher, e o motor da 0.1.0 | Vodka 0.9.2, que veio do larp ([README original](launcher-01/docs/VODKA-README.md)) |
 | Benchmark | [VIrage](https://github.com/VIrage-bench/VIrage) |
 | Correções e ideias | Mandy, Coroq, Darner, Suspect, Vodka Continued, Tequila, Beer e outros, citados nas [notas da versão](PATCH-NOTES.md#créditos-da-020) |
-| Nome | Vodka e Naldo Benny |
 
 Para compilar, veja o [guia técnico](docs/guia-tecnico.md). Código aberto sob a [GPL-3.0-or-later](LICENSE).
 
