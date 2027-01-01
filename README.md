@@ -82,7 +82,45 @@ O tom é leve, a medição não. Estes são os números do desenvolvimento da 0.
 
 ## Como o projeto é organizado
 
-O [mapa do código](docs/MAPA.md) mostra o caminho do clique em Jogar até a imagem na tela, quem depende de quem e o que cada parte muda no jogo. Consultamos o mapa antes de mexer em qualquer coisa.
+Do clique em Jogar até a imagem na tela:
+
+```mermaid
+flowchart TD
+  subgraph A["Antes de abrir"]
+    direction LR
+    E1["1. Clique em Jogar"]
+    E2["2. A ponte prepara"]
+    E3["3. O jogo vira programa de PC"]
+    E1 --> E2 --> E3
+  end
+  subgraph B["O motor"]
+    direction LR
+    E4["4. O motor liga"]
+    E5["5. Lê os ajustes"]
+    E6["6. Faz o papel do Xbox"]
+    E7["7. Traduz os shaders"]
+    E8["8. Carrega as texturas"]
+    E4 --> E5 --> E6 --> E7 --> E8
+  end
+  subgraph C["A imagem"]
+    direction LR
+    E9["9. Desenha a cena"]
+    E10["10. Luz, sombra e reflexo"]
+    E11["11. DLSS e Ray Reconstruction"]
+    E12["12. HDR e cor"]
+    E13["13. Frame Gen e tela"]
+    E9 --> E10 --> E11 --> E12 --> E13
+  end
+  A --> B --> C
+```
+
+<div align="center">
+
+<a href="https://xorumme.github.io/agua-de-coco/"><img src="docs/imagens/botao-mapa.svg" alt="Abrir o mapa interativo" width="380"></a>
+
+</div>
+
+No mapa interativo dá para procurar qualquer opção ou função e seguir a corrente: de onde ela vem, quem ela afeta e o que muda no jogo. Ele abre no navegador, no PC ou no celular. Há também um [resumo com todas as partes](docs/MAPA.md). Consultamos o mapa antes de mexer em qualquer coisa.
 
 ## Créditos
 

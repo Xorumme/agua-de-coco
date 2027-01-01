@@ -6,7 +6,7 @@ O mapa completo tem **116.447 peças** (funções, tipos, campos, constantes e 1
 
 ## Mapa interativo
 
-Não cabe em uma imagem, então é uma página. **[Baixe o `mapa-completo.html`](https://github.com/Xorumme/agua-de-coco/raw/main/docs/mapa-completo.html)** e abra no navegador, no PC ou no celular. Ela funciona sem internet.
+Não cabe em uma imagem, então é uma página. **[Abra o mapa interativo](https://xorumme.github.io/agua-de-coco/)** no PC ou no celular. Para usar sem internet, [baixe o arquivo](https://github.com/Xorumme/agua-de-coco/raw/main/docs/mapa-completo.html).
 
 Procure uma opção ou função e toque em **Seguir a corrente**:
 
