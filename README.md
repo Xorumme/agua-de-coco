@@ -80,6 +80,10 @@ O tom é leve, a medição não. Estes são os números do desenvolvimento da 0.
 
 [Abra um relato](https://github.com/Xorumme/agua-de-coco/issues) com o seu PC, o que aconteceu e em que lugar do jogo. Se puder, mande o registro da pasta `logs`. Quer ajudar com código? Veja [como contribuir](CONTRIBUTING.md).
 
+## Como o projeto é organizado
+
+O [mapa do código](docs/MAPA.md) mostra o caminho do clique em Jogar até a imagem na tela, quem depende de quem e o que cada parte muda no jogo. Consultamos o mapa antes de mexer em qualquer coisa.
+
 ## Créditos
 
 | Parte | Origem |
